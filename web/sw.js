@@ -1,5 +1,5 @@
 // Card Radar Service Worker：缓存已访问缩略图、角标图标与最近一次索引，断网照常浏览图鉴
-const CACHE_NAME = 'card-radar-v2.0.0';
+const CACHE_NAME = 'card-radar-v2.1.1';
 
 self.addEventListener('install', () => {
   self.skipWaiting();

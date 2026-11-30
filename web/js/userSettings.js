@@ -1,7 +1,7 @@
 // 用户偏好设置 + 收藏夹与分组状态管理
 // 本地 localStorage 即时生效，同时静默双向同步到服务端 data/user_profile.json（换浏览器/清缓存不丢数据）。
-import { fetchUserProfile, saveUserProfile } from './api.js?v=2.0.0';
-import { getModule } from './modules/registry.js?v=2.0.0';
+import { fetchUserProfile, saveUserProfile } from './api.js?v=2.1.1';
+import { getModule } from './modules/registry.js?v=2.1.1';
 
 const SETTINGS_KEY = 'cardRadar.settings';
 const LEGACY_SETTINGS_KEY = 'pjsk_settings';

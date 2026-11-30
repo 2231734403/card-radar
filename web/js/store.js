@@ -1,7 +1,7 @@
 // 泛型化多模块数据仓库 + 统一高性能筛选引擎
 // 消除四份重复缓存代码；支持收藏筛选、近 N 天新卡筛选与严格 String() 稀有度比较（严防 T13）。
-import { fetchModuleIndex } from './api.js?v=2.0.0';
-import { getModule } from './modules/registry.js?v=2.0.0';
+import { fetchModuleIndex } from './api.js?v=2.1.1';
+import { getModule } from './modules/registry.js?v=2.1.1';
 
 const _cache = new Map();    // apiMod -> {updatedAt, cards, characters?, ...}
 const _inflight = new Map(); // apiMod -> Promise

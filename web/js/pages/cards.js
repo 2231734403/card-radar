@@ -1,12 +1,12 @@
-// 四游戏统一图鉴页：两级筛选 + 收藏/近30天新卡过滤 + 批量选择/下载/超分/ZIP打包导出 + 骨架屏
-import { getModule, cardUniqueKey } from '../modules/registry.js?v=2.0.0';
+// 四游戏统一图鉴页：整合式吸顶筛选栏 + 两级联动筛选 + 收藏/近30天过滤 + 批量下载/超分/ZIP打包导出
+import { getModule, cardUniqueKey } from '../modules/registry.js?v=2.1.1';
 import {
   ensureModuleIndex,
   getModuleCards,
   getModuleCharacters,
   filterCards,
-} from '../store.js?v=2.0.0';
-import { setPageCleanup } from '../router.js?v=2.0.0';
+} from '../store.js?v=2.1.1';
+import { setPageCleanup } from '../router.js?v=2.1.1';
 import {
   esc,
   cardCellHtml,
@@ -14,10 +14,11 @@ import {
   skeletonGridHtml,
   toast,
   confirmCopyrightIfNeeded,
-} from '../ui.js?v=2.0.0';
-import { getFavorites, getSettings } from '../userSettings.js?v=2.0.0';
-import { enqueueBatchJobs, exportZipPack } from '../api.js?v=2.0.0';
-import { refreshJobsFromServer, setOpen as setDlPanelOpen } from '../dlpanel.js?v=2.0.0';
+} from '../ui.js?v=2.1.1';
+import { getFavorites, getSettings } from '../userSettings.js?v=2.1.1';
+import { enqueueBatchJobs, exportZipPack } from '../api.js?v=2.1.1';
+import { refreshJobsFromServer, setOpen as setDlPanelOpen } from '../dlpanel.js?v=2.1.1';
+import { icon } from '../icons.js?v=2.1.1';
 
 const PAGE = 60;
 const filters = {
@@ -36,7 +37,7 @@ let shown = PAGE;
 let lastMod = null;
 let filtersOpen = false;
 let batchMode = false;
-const selectedMap = new Map(); // uniqueKey -> { mod, cardId, kind }
+const selectedMap = new Map();
 
 function countActiveFilters() {
   return (
@@ -58,25 +59,41 @@ export async function renderCards(app, modKey = 'pjsk') {
   if (lastMod !== mod.apiMod) {
     Object.assign(filters, {
       q: '', unit: '', characterId: '', attr: '', rarity: '', kind: '',
-      favOnly: false, recentDays: 0, sort: mod.latestSort === 'release_desc' ? 'id_desc' : 'id_desc',
+      favOnly: false, recentDays: 0, sort: 'id_desc',
     });
     selectedMap.clear();
     batchMode = false;
     lastMod = mod.apiMod;
   }
 
-  // 来自首页「近期新卡」快捷入口
+  // 来自首页「近 30 天新卡」快捷入口
   if (sessionStorage.getItem('cardRadar.openRecent') === mod.routeId) {
     sessionStorage.removeItem('cardRadar.openRecent');
     filters.recentDays = 30;
     filters.sort = 'release_desc';
   }
 
+  // 来自首页「按组合/乐团快捷直达」入口
+  const openUnitRaw = sessionStorage.getItem('cardRadar.openUnit');
+  if (openUnitRaw) {
+    try {
+      const parsed = JSON.parse(openUnitRaw);
+      if (parsed && parsed.mod === mod.routeId && parsed.unit) {
+        sessionStorage.removeItem('cardRadar.openUnit');
+        filters.unit = parsed.unit;
+        filters.characterId = '';
+        filtersOpen = true;
+      }
+    } catch {
+      sessionStorage.removeItem('cardRadar.openUnit');
+    }
+  }
+
   app.innerHTML = `
-    <div class="detail-head">
+    <div class="masthead">
       <div>
-        <div class="page-title">${esc(mod.shortName)}卡面<span class="hl">图鉴</span></div>
-        <div class="page-desc">${esc(mod.cardsDesc)}</div>
+        <h1>${esc(mod.shortName)}卡面图鉴</h1>
+        <p class="masthead-desc">${esc(mod.cardsDesc)}</p>
       </div>
     </div>
     <div class="section-gap"></div>
@@ -87,7 +104,7 @@ export async function renderCards(app, modKey = 'pjsk') {
   if (!allCards.length) {
     app.innerHTML = `
     <div class="placeholder-hero">
-      <div class="big">${mod.icon}</div>
+      <div class="big">${icon('image', 26)}</div>
       <h2>还没有 ${esc(mod.name)} 数据</h2>
       <p>请先运行 <code>${esc(mod.emptyCmd)}</code> 完成首次抓取，然后刷新本页面。</p>
     </div>`;
@@ -109,32 +126,34 @@ export async function renderCards(app, modKey = 'pjsk') {
   const hasKindRow = (mod.kindChips || []).length > 0;
 
   app.innerHTML = `
-  <div class="detail-head">
+  <section class="masthead">
     <div>
-      <div class="page-title">${esc(mod.shortName)}卡面<span class="hl">图鉴</span></div>
-      <div class="page-desc">${esc(mod.cardsDesc)}</div>
+      <h1>${esc(mod.shortName)}卡面图鉴</h1>
+      <p class="masthead-desc">${esc(mod.cardsDesc)}</p>
     </div>
-    <div class="head-quick-acts">
-      <button class="chip ${filters.favOnly ? 'on r-chip' : ''}" id="q-fav">⭐ 仅看收藏</button>
-      <button class="chip ${filters.recentDays ? 'on r-chip' : ''}" id="q-recent">🆕 近 30 天</button>
-      <button class="chip ${batchMode ? 'on r-chip' : ''}" id="q-batch">☑️ 批量选择</button>
-    </div>
-  </div>
-  <div class="section-gap"></div>
+  </section>
+
   <div class="toolbar-v2 ${filtersOpen ? 'open' : ''}">
     <div class="trow">
-      <input class="input search" id="f-q" placeholder="搜索卡名 / 角色 / 乐队 / 编号…（按 / 聚焦）" value="${esc(filters.q)}">
-      <div class="seg" id="sort-seg">
+      <label class="search-wrap">
+        ${icon('search', 16)}
+        <input id="f-q" type="search" placeholder="搜索卡名、角色、乐队或编号（按 / 聚焦）" value="${esc(filters.q)}">
+      </label>
+      <div class="seg" id="sort-seg" role="group" aria-label="排序方式">
         <button data-v="id_desc" class="${filters.sort === 'id_desc' ? 'on' : ''}" title="编号从新到旧">最新</button>
         <button data-v="id_asc" class="${filters.sort === 'id_asc' ? 'on' : ''}" title="编号从旧到新">最早</button>
-        <button data-v="release_desc" class="${filters.sort === 'release_desc' ? 'on' : ''}" title="按发布时间倒序">发布 ↓</button>
+        <button data-v="release_desc" class="${filters.sort === 'release_desc' ? 'on' : ''}" title="按发布时间倒序">发布时间</button>
       </div>
-      <div class="view-toggle">
-        <button id="v-grid" class="${view === 'grid' ? 'on' : ''}" title="网格视图">▦</button>
-        <button id="v-list" class="${view === 'list' ? 'on' : ''}" title="列表视图">☰</button>
+      <div class="seg" role="group" aria-label="视图模式">
+        <button id="v-grid" class="${view === 'grid' ? 'on' : ''}" title="网格视图" aria-label="网格视图">${icon('grid', 15)}</button>
+        <button id="v-list" class="${view === 'list' ? 'on' : ''}" title="列表视图" aria-label="列表视图">${icon('list', 15)}</button>
       </div>
-      <button class="chip f-toggle ${filtersOpen ? 'on' : ''}" id="f-toggle" title="展开/收起详细筛选"></button>
+      <button class="chip ${filters.favOnly ? 'on r-chip' : ''}" id="q-fav">${icon('star', 14)}<span>仅看收藏</span></button>
+      <button class="chip ${filters.recentDays ? 'on r-chip' : ''}" id="q-recent">${icon('clock', 14)}<span>近 30 天</span></button>
+      <button class="chip ${batchMode ? 'on r-chip' : ''}" id="q-batch">${icon('checkSquare', 14)}<span>批量选择</span></button>
+      <button class="chip f-toggle ${filtersOpen ? 'on' : ''}" id="f-toggle" title="展开或收起详细筛选"></button>
     </div>
+
     <div class="filter-rows" ${filtersOpen ? '' : 'hidden'}>
       <div class="trow chips-row">
         <span class="chip-label">${esc(mod.unitLabel)}</span>
@@ -164,31 +183,33 @@ export async function renderCards(app, modKey = 'pjsk') {
       <div class="trow chips-row">
         <span class="chip-label">角色</span>
         <div class="char-dd" id="char-dd">
-          <button class="chip dd-btn" id="char-dd-btn">👤 <span id="char-dd-label">${filters.characterId ? esc(allChars.find(([id]) => String(id) === String(filters.characterId))?.[1] || '全部角色') : '全部角色'}</span> ▾</button>
+          <button class="chip dd-btn" id="char-dd-btn">${icon('user', 14)}<span id="char-dd-label">${filters.characterId ? esc(allChars.find(([id]) => String(id) === String(filters.characterId))?.[1] || '全部角色') : '全部角色'}</span>${icon('chevronDown', 13)}</button>
           <div class="dd-panel" id="char-dd-panel" style="display:none"></div>
         </div>
-        <span class="dd-tip" id="dd-tip" style="font-size:12px;color:var(--text-3)">${filters.unit ? '' : `提示：先选上方${esc(mod.unitLabel)}可缩小角色范围`}</span>
-        <button class="chip reset-chip" id="f-reset">↺ 重置筛选</button>
+        <span class="muted-sm" id="dd-tip">${filters.unit ? '' : `先选上方${esc(mod.unitLabel)}可缩小角色范围`}</span>
+        <button class="chip reset-chip" id="f-reset">${icon('refresh', 13)}<span>重置筛选</span></button>
       </div>
     </div>
   </div>
+
   <div class="cards-meta-bar" id="cards-meta-bar"></div>
   <div class="card-grid ${view === 'list' ? 'list-view' : ''}" id="grid"></div>
   <div class="load-more-wrap" id="more"></div>
+
   <div class="batch-bar" id="batch-bar" style="display:none">
     <div class="batch-info">已选择 <b id="batch-count">0</b> 张卡面</div>
     <div class="batch-acts">
       <button class="btn small" id="b-sel-vis">全选当前显示</button>
-      <button class="btn small" id="b-clear">清空</button>
-      <button class="btn small primary" id="b-dl">⬇️ 批量下载原图</button>
-      <button class="btn small sr" id="b-sr">✨ 批量超分</button>
+      <button class="btn ghost small" id="b-clear">清空</button>
+      <button class="btn small primary" id="b-dl">${icon('download', 14)}<span>批量下载原图</span></button>
+      <button class="btn small sr" id="b-sr">${icon('spark', 14)}<span>批量超分</span></button>
       <select class="select batch-zip-sel" id="b-zip-group" title="ZIP 目录结构">
         <option value="unit">按乐队分目录</option>
         <option value="rarity">按稀有度分目录</option>
         <option value="flat">平铺打包</option>
       </select>
-      <button class="btn small" id="b-zip">📦 导出 ZIP</button>
-      <button class="btn small" id="b-exit">退出批量</button>
+      <button class="btn small" id="b-zip">${icon('archive', 14)}<span>导出 ZIP</span></button>
+      <button class="btn ghost small" id="b-exit">退出批量</button>
     </div>
   </div>`;
 
@@ -203,13 +224,13 @@ export async function renderCards(app, modKey = 'pjsk') {
 
   function updateToggleLabel() {
     const cnt = countActiveFilters();
-    toggleBtn.classList.toggle('on', filtersOpen);
-    toggleBtn.innerHTML = `${filtersOpen ? '▾ 收起筛选' : '▸ 展开筛选'}${cnt ? ` <b>${cnt}</b>` : ''}`;
+    toggleBtn.classList.toggle('on', filtersOpen || cnt > 0);
+    toggleBtn.innerHTML = `${icon('sliders', 14)}<span>${filtersOpen ? '收起筛选' : '详细筛选'}</span>${cnt ? ` <b>${cnt}</b>` : ''}`;
   }
 
   function updateBatchBar() {
     batchBar.style.display = batchMode ? 'flex' : 'none';
-    app.querySelector('#batch-count').textContent = selectedMap.size;
+    app.querySelector('#batch-count').textContent = String(selectedMap.size);
     app.querySelector('#q-batch').classList.toggle('on', batchMode);
     app.querySelector('#q-batch').classList.toggle('r-chip', batchMode);
   }
@@ -230,7 +251,7 @@ export async function renderCards(app, modKey = 'pjsk') {
       };
     });
     const tip = app.querySelector('#dd-tip');
-    if (tip) tip.textContent = filters.unit ? '' : `提示：先选上方${mod.unitLabel}可缩小角色范围`;
+    if (tip) tip.textContent = filters.unit ? '' : `先选上方${mod.unitLabel}可缩小角色范围`;
   }
 
   function getFiltered() {
@@ -260,7 +281,7 @@ export async function renderCards(app, modKey = 'pjsk') {
           selectedMap.delete(key);
           el.classList.remove('selected');
           const chk = el.querySelector('.cell-check');
-          if (chk) { chk.classList.remove('checked'); chk.textContent = ''; }
+          if (chk) { chk.classList.remove('checked'); chk.innerHTML = ''; }
         } else {
           selectedMap.set(key, {
             mod: el.dataset.mod,
@@ -269,7 +290,7 @@ export async function renderCards(app, modKey = 'pjsk') {
           });
           el.classList.add('selected');
           const chk = el.querySelector('.cell-check');
-          if (chk) { chk.classList.add('checked'); chk.textContent = '✓'; }
+          if (chk) { chk.classList.add('checked'); chk.innerHTML = icon('check', 14); }
         }
         updateBatchBar();
       });
@@ -278,9 +299,9 @@ export async function renderCards(app, modKey = 'pjsk') {
 
   function updateMore() {
     if (shown >= currentList.length) {
-      more.textContent = currentList.length ? `已显示全部 ${currentList.length} 张卡面` : '没有匹配的卡面';
+      more.textContent = currentList.length ? `已显示全部 ${currentList.length.toLocaleString()} 张卡面` : '没有匹配的卡面';
     } else {
-      more.innerHTML = `已显示 ${shown} / ${currentList.length} · <a href="javascript:void 0" id="load-more">加载更多（+${PAGE}）</a>`;
+      more.innerHTML = `已显示 ${shown} / ${currentList.length.toLocaleString()} · <button class="inline-link" id="load-more">加载更多（+${PAGE}）</button>`;
       more.querySelector('#load-more').onclick = () => {
         const from = shown;
         shown += PAGE;
@@ -311,13 +332,12 @@ export async function renderCards(app, modKey = 'pjsk') {
     grid.classList.toggle('list-view', view === 'list');
     grid.innerHTML = renderCardChunk(currentList.slice(0, shown));
     bindBatchClicks(grid);
-    metaBar.textContent = `匹配 ${currentList.length} / 共 ${allCards.length} 张卡面${batchMode ? ' · 点击卡面即可多选' : ''}`;
+    metaBar.textContent = `匹配 ${currentList.length.toLocaleString()} / 共 ${allCards.length.toLocaleString()} 张卡面${batchMode ? ' · 点击卡面即可多选' : ''}`;
     updateMore();
     updateToggleLabel();
     updateBatchBar();
   }
 
-  // 事件绑定
   let qTimer = null;
   app.querySelector('#f-q').addEventListener('input', e => {
     clearTimeout(qTimer);
@@ -383,7 +403,6 @@ export async function renderCards(app, modKey = 'pjsk') {
     refresh();
   };
 
-  // 修复原版下拉外部点击 { once: true } 导致二次失效的问题，并在离页时自动解绑
   const onDocClick = () => { ddPanel.style.display = 'none'; };
   document.addEventListener('click', onDocClick);
   setPageCleanup(() => document.removeEventListener('click', onDocClick));
@@ -432,7 +451,6 @@ export async function renderCards(app, modKey = 'pjsk') {
     refresh();
   };
 
-  // 批量操作栏事件
   app.querySelector('#b-sel-vis').onclick = () => {
     for (const c of currentList.slice(0, shown)) {
       selectedMap.set(cardUniqueKey(mod.apiMod, c), {
@@ -477,7 +495,7 @@ export async function renderCards(app, modKey = 'pjsk') {
     const btn = app.querySelector('#b-zip');
     const groupBy = app.querySelector('#b-zip-group').value;
     btn.disabled = true;
-    btn.textContent = '📦 打包中…';
+    btn.innerHTML = `${icon('archive', 14)}<span>打包中…</span>`;
     try {
       const fname = await exportZipPack(items, groupBy, true);
       toast(`已导出压缩包：${fname}`);
@@ -485,7 +503,7 @@ export async function renderCards(app, modKey = 'pjsk') {
       toast(`打包失败：${e.message}`, true);
     } finally {
       btn.disabled = false;
-      btn.textContent = '📦 导出 ZIP';
+      btn.innerHTML = `${icon('archive', 14)}<span>导出 ZIP</span>`;
     }
   };
 

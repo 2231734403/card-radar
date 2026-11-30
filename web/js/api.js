@@ -1,5 +1,5 @@
 // API 层：统一对接 Card Radar v2 REST API（清晰解耦，零硬编码路径拼接）
-import { getModule } from './modules/registry.js?v=2.0.0';
+import { getModule } from './modules/registry.js?v=2.1.1';
 
 async function jsonReq(url, opts = {}) {
   const r = await fetch(url, opts);

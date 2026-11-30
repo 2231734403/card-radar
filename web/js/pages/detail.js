@@ -1,26 +1,19 @@
-// 四游戏统一卡面详情页引擎（彻底取代旧 detail.js + module.js 的 750 行重复逻辑）
-// 核心能力：
-//  - 两段式秒开渲染（索引骨架立即出图，详情接口异步补全）
-//  - 支持原图下载 + 一键超分 + 原图 vs 2K/4K 超分交互对比滑块
-//  - 收藏星标与自定义分组即时管理
-//  - 键盘 ← / → 翻卡（自动清理监听）
-//  - 监听 dl:done 对全部四个游戏实时刷新，出现「在线查看 / 画质对比」按钮
-import { getModule } from '../modules/registry.js?v=2.0.0';
-import { fetchCardDetail, downloadOriginal, superresImage } from '../api.js?v=2.0.0';
-import { ensureModuleIndex, getModuleCard, getModuleCards } from '../store.js?v=2.0.0';
-import { render, setPageCleanup } from '../router.js?v=2.0.0';
+// 四游戏统一卡面详情页引擎（画廊展台布局 + 去框化资料清单 + 原图与超分对比滑块）
+import { getModule } from '../modules/registry.js?v=2.1.1';
+import { fetchCardDetail, downloadOriginal, superresImage } from '../api.js?v=2.1.1';
+import { ensureModuleIndex, getModuleCard, getModuleCards } from '../store.js?v=2.1.1';
+import { render, setPageCleanup } from '../router.js?v=2.1.1';
 import {
   esc,
   attrDot,
   rarityLabel,
-  fmtDate,
   fmtReleaseLabel,
   openImageModal,
   openCompareModal,
   confirmCopyrightIfNeeded,
   toast,
-} from '../ui.js?v=2.0.0';
-import { registerJob } from '../dlpanel.js?v=2.0.0';
+} from '../ui.js?v=2.1.1';
+import { registerJob } from '../dlpanel.js?v=2.1.1';
 import {
   getSettings,
   isFavorite,
@@ -28,7 +21,8 @@ import {
   toggleFavorite,
   setFavoriteGroup,
   getGroups,
-} from '../userSettings.js?v=2.0.0';
+} from '../userSettings.js?v=2.1.1';
+import { icon } from '../icons.js?v=2.1.1';
 
 const PJSK_SOURCE_NAMES = { card: '卡牌服装', shop: '商店购买', other: '其他' };
 const PJSK_PART_NAMES = { body: '服装', hair: '发型', head: '头饰' };
@@ -46,7 +40,8 @@ function artBoxesFor(mod, card, detail) {
       kind: k,
       label: k === 'support' ? '支援卡图' : '卡面图（1440×1920）',
       disabled: false,
-      note: '高清原档 · PNG 无损转出 · 可直接超分与画质对比',
+      wide: false,
+      note: '高清原档 · 无损 PNG 输出 · 支持超分与画质对比',
       thumb: mod.thumbUrl(card, k),
       media: media[k] || { hasOriginal: Boolean(detail?.hasOriginal) },
     }];
@@ -56,6 +51,7 @@ function artBoxesFor(mod, card, detail) {
       kind: 'normal',
       label: '卡面图',
       disabled: false,
+      wide: true,
       note: '优先 2272×1280 高清档 · 无损 PNG 输出',
       thumb: mod.thumbUrl(card, 'normal'),
       media: media.normal || { hasOriginal: Boolean(detail?.hasOriginal) },
@@ -65,6 +61,7 @@ function artBoxesFor(mod, card, detail) {
         kind: 'fes',
         label: 'Fes 卡面（特训后）',
         disabled: false,
+        wide: true,
         note: '优先 2272×1280 高清档 · 无损 PNG 输出',
         thumb: mod.thumbUrl(card, 'fes'),
         media: media.fes || { hasOriginal: Boolean(detail?.hasFesOriginal) },
@@ -72,13 +69,13 @@ function artBoxesFor(mod, card, detail) {
     }
     return boxes;
   }
-  // PJSK & Bandori 双图盒
   return [
     {
       kind: 'normal',
       label: '突破前',
       disabled: false,
-      note: 'PNG 无损原档 · 进度见左下角「下载管理」',
+      wide: false,
+      note: 'PNG 无损原档 · 进度见左下角下载队列',
       thumb: mod.thumbUrl(card, 'normal'),
       media: media.normal || {},
     },
@@ -86,8 +83,9 @@ function artBoxesFor(mod, card, detail) {
       kind: 'after_training',
       label: '突破后（特训）',
       disabled: !card.trainable,
-      disabledText: mod.apiMod === 'pjsk' ? '该卡为低稀有度 / 生日卡，无突破卡面' : '该卡无突破后独立卡面',
-      note: 'PNG 无损原档 · 进度见左下角「下载管理」',
+      wide: false,
+      disabledText: mod.apiMod === 'pjsk' ? '该卡为低稀有度或生日卡，无突破卡面' : '该卡无突破后独立卡面',
+      note: 'PNG 无损原档 · 进度见左下角下载队列',
       thumb: mod.thumbUrl(card, 'after_training'),
       media: media.after_training || {},
     },
@@ -100,72 +98,75 @@ function renderArtBoxHtml(mod, card, box) {
   const origUrl = m.originalUrl || `/api/v2/modules/${mod.apiMod}/originals/${card.id}/${box.kind}`;
   const srUrl = m.has4k ? m.url4k : (m.has2k ? m.url2k : '');
   const srTag = m.has4k ? '4K 超分' : (m.has2k ? '2K 超分' : '');
+  const previewSrc = hasOrig ? origUrl : box.thumb;
+  const cacheHint = hasOrig ? (srTag ? `原图与 ${srTag} 已缓存` : '原图已缓存') : '缩略图预览';
 
   return `
   <div class="art-box">
-    <div class="tag">${esc(box.label)}</div>
-    ${box.disabled
-      ? '<div class="img-wrap disabled-art">🌙 无突破卡面</div>'
-      : `<div class="img-wrap" data-zoom-src="${esc(hasOrig ? origUrl : box.thumb)}" data-zoom-cap="${esc(`${card.prefix} · ${box.label}`)}">
-          <img src="${esc(box.thumb)}" loading="lazy" alt="${esc(box.label)}"
-               onerror="this.parentElement.innerHTML='<div class=\\'disabled-art\\'>暂无卡面图片</div>'">
-        </div>`}
-    <div class="actions">
-      ${box.disabled
-        ? `<span class="note" style="margin:0">${esc(box.disabledText)}</span>`
-        : `<button class="btn primary" data-act="dl" data-kind="${esc(box.kind)}">⬇️ 下载原图</button>
-           <button class="btn sr" data-act="sr" data-kind="${esc(box.kind)}">✨ 超分</button>
-           ${hasOrig ? `<a class="btn small" href="${esc(origUrl)}" target="_blank" rel="noopener">👁 查看原图</a>` : ''}
-           ${hasOrig && srUrl ? `<button class="btn small compare-btn" data-act="cmp" data-orig="${esc(origUrl)}" data-sr="${esc(srUrl)}" data-sr-tag="${esc(srTag)}">⚖️ 对比${esc(srTag)}</button>` : ''}
-           ${!hasOrig ? `<span class="note">${esc(box.note)}</span>` : ''}`}
+    <div class="art-box-head">
+      <span>${esc(box.label)}</span>
+      ${!box.disabled ? `<span class="muted-sm">${esc(cacheHint)}</span>` : ''}
     </div>
+    ${box.disabled
+      ? `<div class="img-wrap disabled-art">${esc(box.disabledText)}</div>`
+      : `<div class="img-wrap ${box.wide && hasOrig ? 'wide-art' : ''}" data-zoom-src="${esc(previewSrc)}" data-zoom-cap="${esc(`${card.prefix} · ${box.label}`)}">
+          <img src="${esc(previewSrc)}" loading="lazy" alt="${esc(box.label)}"
+               onerror="if(!this.dataset.fb){this.dataset.fb=1;this.src='${esc(box.thumb)}'}else{this.parentElement.innerHTML='<div class=\\'disabled-art\\'>暂无卡面图片</div>'}">
+        </div>`}
+    ${!box.disabled ? `
+    <div class="actions">
+      <button class="btn small primary" data-act="dl" data-kind="${esc(box.kind)}">${icon('download', 14)}<span>下载原图</span></button>
+      <button class="btn small sr" data-act="sr" data-kind="${esc(box.kind)}">${icon('spark', 14)}<span>超分</span></button>
+      ${hasOrig ? `<a class="btn ghost small" href="${esc(origUrl)}" target="_blank" rel="noopener">${icon('eye', 14)}<span>查看原图</span></a>` : ''}
+      ${hasOrig && srUrl ? `<button class="btn small compare-btn" data-act="cmp" data-orig="${esc(origUrl)}" data-sr="${esc(srUrl)}" data-sr-tag="${esc(srTag)}">${icon('compare', 14)}<span>对比 ${esc(srTag)}</span></button>` : ''}
+      ${!hasOrig ? `<span class="note">${esc(box.note)}</span>` : ''}
+    </div>` : ''}
   </div>`;
 }
 
 function renderBasicInfoRows(mod, card, detail) {
-  const loading = detail ? '' : ' <span style="color:var(--text-3)">（加载中…）</span>';
+  const loading = detail ? '' : ' <span class="muted-sm">（加载中…）</span>';
   if (mod.apiMod === 'pjsk') {
     const ch = detail?.character || {};
     return `
-      <tr><th>卡牌编号</th><td>#${card.id}（seq ${card.seq ?? '—'}）</td></tr>
+      <tr><th>卡牌编号</th><td>#${card.id}（seq ${card.seq ?? '暂无'}）</td></tr>
       <tr><th>卡面名称</th><td>${esc(card.prefix)}</td></tr>
       <tr><th>角色</th><td>${esc(card.characterFullName || card.characterName)}</td></tr>
       <tr><th>所属组合</th><td>${esc(card.unitName)}</td></tr>
-      <tr><th>属性</th><td>${attrDot(card.attr, mod.attrColors, mod.attrNames)} ${esc(mod.attrNames[card.attr] || card.attr)}</td></tr>
+      <tr><th>属性</th><td>${attrDot(card.attr, mod.attrColors, mod.attrNames)}${esc(mod.attrNames[card.attr] || card.attr)}</td></tr>
       <tr><th>稀有度</th><td><span class="rarity-stars">${'★'.repeat(card.rarity || 1)}</span>（${esc(rarityLabel(card))}）</td></tr>
       <tr><th>日服上线</th><td>${fmtReleaseLabel(card.releaseJp || card.releaseAt)}</td></tr>
-      <tr><th>资源标识</th><td class="mono">${esc(card.assetbundleName || '')}</td></tr>
+      <tr><th>资源标识</th><td class="mono">${esc(card.assetbundleName || '暂无')}</td></tr>
       ${ch.birthday ? `<tr><th>角色生日</th><td>${esc(ch.birthday)}</td></tr>` : ''}`;
   }
   if (mod.apiMod === 'bandori') {
     const cType = detail?.cardType || card.cardType;
     return `
       <tr><th>卡面编号</th><td>#${card.id}</td></tr>
-      <tr><th>卡面名称</th><td>${esc(card.prefix || '（未命名）')}</td></tr>
+      <tr><th>卡面名称</th><td>${esc(card.prefix || '未命名')}</td></tr>
       <tr><th>角色</th><td>${esc(card.characterName)}</td></tr>
       <tr><th>所属乐团</th><td>${esc(card.unitName)}</td></tr>
-      <tr><th>属性</th><td>${attrDot(card.attr, mod.attrColors, mod.attrNames)} ${esc(mod.attrNames[card.attr] || card.attr)}</td></tr>
+      <tr><th>属性</th><td>${attrDot(card.attr, mod.attrColors, mod.attrNames)}${esc(mod.attrNames[card.attr] || card.attr)}</td></tr>
       <tr><th>稀有度</th><td><span class="rarity-stars">${'★'.repeat(card.rarity || 1)}</span>（${card.rarity}★）</td></tr>
-      <tr><th>卡面种类</th><td>${esc(BANDORI_TYPE_NAMES[cType] || cType || '—')}${loading}</td></tr>
+      <tr><th>卡面种类</th><td>${esc(BANDORI_TYPE_NAMES[cType] || cType || '暂无')}${loading}</td></tr>
       <tr><th>日服上线</th><td>${fmtReleaseLabel(card.releaseJp || card.releaseAt)}</td></tr>
       <tr><th>国服上线</th><td>${fmtReleaseLabel(card.releaseCn)}</td></tr>
-      <tr><th>资源标识</th><td class="mono">${esc(card.assetbundleName || '')}</td></tr>`;
+      <tr><th>资源标识</th><td class="mono">${esc(card.assetbundleName || '暂无')}</td></tr>`;
   }
   if (mod.apiMod === 'shinycolors') {
     const idol = detail?.idol || {};
     return `
       <tr><th>卡面编号</th><td>#${card.id}</td></tr>
-      <tr><th>卡面名称</th><td>${esc(card.prefix || '（未命名）')}</td></tr>
+      <tr><th>卡面名称</th><td>${esc(card.prefix || '未命名')}</td></tr>
       <tr><th>角色</th><td>${esc(idol.idolName || card.characterName)}</td></tr>
       <tr><th>所属组合</th><td>${esc(card.unitName)}</td></tr>
-      <tr><th>稀有度</th><td><b>${esc(card.rarity)}</b></td></tr>
+      <tr><th>稀有度</th><td>${esc(card.rarity)}</td></tr>
       <tr><th>卡面种类</th><td>${card.cardKind === 'P' ? 'Produce（P 卡）' : 'Support（S 卡）'}</td></tr>
       <tr><th>实装日期</th><td>${fmtReleaseLabel(card.releaseAt)}</td></tr>
-      <tr><th>资源编号</th><td class="mono">${esc(card.enzaId || '')}</td></tr>
+      <tr><th>资源编号</th><td class="mono">${esc(card.enzaId || '暂无')}</td></tr>
       ${idol.birthday ? `<tr><th>角色生日</th><td>${esc(idol.birthday)}</td></tr>` : ''}
       ${idol.cv ? `<tr><th>声优</th><td>${esc(idol.cv)}</td></tr>` : ''}`;
   }
-  // Our Notes
   const kind = card.cardKind === 'support' ? 'support' : 'card';
   const chars = detail?.characterLinks?.length
     ? detail.characterLinks.map(c => c.name).join('、')
@@ -173,13 +174,13 @@ function renderBasicInfoRows(mod, card, detail) {
   const rDisp = rarityLabel({ rarity: detail?.rarity || card.rarity });
   return `
     <tr><th>卡面编号</th><td>#${card.id} · ${kind === 'support' ? '支援卡' : '角色卡'}</td></tr>
-    <tr><th>卡面名称</th><td>${esc(card.prefix || '（未命名）')}</td></tr>
-    <tr><th>${kind === 'support' ? '关联角色' : '角色'}</th><td>${esc(chars || '—')}</td></tr>
+    <tr><th>卡面名称</th><td>${esc(card.prefix || '未命名')}</td></tr>
+    <tr><th>${kind === 'support' ? '关联角色' : '角色'}</th><td>${esc(chars || '暂无')}</td></tr>
     <tr><th>乐队</th><td>${esc(detail?.band || card.unitName)}</td></tr>
-    <tr><th>稀有度</th><td><b>${esc(rDisp)}</b></td></tr>
-    ${card.attr ? `<tr><th>属性</th><td>${attrDot(card.attr, mod.attrColors, mod.attrNames)} ${esc(mod.attrNames[card.attr] || card.attr)}</td></tr>` : ''}
-    <tr><th>Total Power</th><td>${esc(detail?.total ?? card.power ?? '—')}</td></tr>
-    <tr><th>实装日期</th><td>${esc(detail?.release || card.releaseDate || '—')}</td></tr>
+    <tr><th>稀有度</th><td>${esc(rDisp)}</td></tr>
+    ${card.attr ? `<tr><th>属性</th><td>${attrDot(card.attr, mod.attrColors, mod.attrNames)}${esc(mod.attrNames[card.attr] || card.attr)}</td></tr>` : ''}
+    <tr><th>Total Power</th><td>${esc(detail?.total ?? card.power ?? '暂无')}</td></tr>
+    <tr><th>实装日期</th><td>${esc(detail?.release || card.releaseDate || '暂无')}</td></tr>
     ${detail?.servers ? `<tr><th>上线服务器</th><td>${esc(detail.servers)}</td></tr>` : ''}`;
 }
 
@@ -188,66 +189,66 @@ function renderExtensionPanels(mod, card, detail) {
     const costumes = card.costumes || [];
     return `
     <div class="info-grid">
-      <div class="card-panel skill-panel">
-        <h3 style="margin-bottom:10px">⚡ 技能详情</h3>
+      <section class="sheet-block">
+        <h2>技能与剧情</h2>
         ${detail?.skill
-          ? `<div class="sname">${esc(detail.skill.name || '—')}</div>
-             <div class="sdesc">${esc(detail.skill.description || '暂无描述')}</div>`
-          : `<div style="color:var(--text-3)">${detail ? '暂无技能数据' : '技能加载中…'}</div>`}
+          ? `<div class="skill-name">${esc(detail.skill.name || '暂无')}</div>
+             <div class="skill-desc">${esc(detail.skill.description || '暂无描述')}</div>`
+          : `<div class="muted-sm">${detail ? '暂无技能数据' : '技能加载中…'}</div>`}
         <div class="sub-section">
-          <h3 style="margin-bottom:8px">📖 卡牌剧情</h3>
+          <h3>卡牌剧情</h3>
           ${(detail?.episodes || []).length
             ? detail.episodes.map(e => `<div class="ep-row"><span>${esc(e.title || '')}</span><span class="muted-sm">${e.partType === 'second_part' ? '下篇' : '上篇'}</span></div>`).join('')
             : `<div class="muted-sm">${detail ? '暂无剧情' : '剧情加载中…'}</div>`}
         </div>
-      </div>
-      <div class="card-panel">
-        <h3>👗 卡牌服装（${costumes.length} 套）</h3>
+      </section>
+      <section class="sheet-block">
+        <h2>关联服装（${costumes.length} 套）</h2>
         ${costumes.length
           ? `<div class="costume-list">${costumes.map(cos => `
             <div class="costume-item">
               <img src="/api/v2/modules/pjsk/costume-thumb/${esc(cos.bodyAsset)}" loading="lazy" alt="" onerror="this.style.visibility='hidden'">
               <div>
-                <div class="cname">${esc(cos.name || '未知服装')} <span class="muted-sm">· #${cos.costumeNumber}</span></div>
-                <div class="csub">${(cos.partTypes || []).map(p => PJSK_PART_NAMES[p] || p).join(' / ') || '—'} · ${PJSK_SOURCE_NAMES[cos.source] || cos.source || '其他'}</div>
+                <div class="cname">${esc(cos.name || '未知服装')} <span class="muted-sm tnum">#${cos.costumeNumber}</span></div>
+                <div class="csub">${(cos.partTypes || []).map(p => PJSK_PART_NAMES[p] || p).join(' / ') || '暂无'} · ${PJSK_SOURCE_NAMES[cos.source] || cos.source || '其他'}</div>
                 ${cos.designer && cos.designer !== '-' ? `<div class="csub">设计：${esc(cos.designer)}</div>` : ''}
               </div>
             </div>`).join('')}</div>`
-          : '<div class="muted-sm" style="margin-top:10px">该卡没有关联的 3D 服装</div>'}
-      </div>
+          : '<div class="muted-sm">该卡没有关联的 3D 服装</div>'}
+      </section>
     </div>`;
   }
 
   if (mod.apiMod === 'bandori') {
     return `
     <div class="info-grid">
-      <div class="card-panel skill-panel">
-        <h3 style="margin-bottom:10px">⚡ 技能</h3>
-        <div class="sname">${esc(detail?.skillName || card.skillName || (detail ? '—' : '加载中…'))}</div>
+      <section class="sheet-block">
+        <h2>技能与剧情</h2>
+        <div class="skill-name">${esc(detail?.skillName || card.skillName || (detail ? '暂无' : '加载中…'))}</div>
         ${(detail?.skillLines || []).length
           ? detail.skillLines.map(([tag, t]) => `<div class="sdesc-line ${tag === 'zh-Hans' ? '' : 'muted'}">${esc(t)}</div>`).join('')
           : `<div class="muted-sm" style="margin-top:6px">${detail ? '暂无技能描述' : '技能描述加载中…'}</div>`}
-        ${detail?.gachaText ? `<div style="margin-top:12px;font-size:13.5px;color:var(--text-2)">🏷️ 招募语：${esc(detail.gachaText)}</div>` : ''}
+        ${detail?.gachaText ? `<div class="sdesc-line" style="margin-top:12px">招募语：${esc(detail.gachaText)}</div>` : ''}
         <div class="sub-section">
-          <h3 style="margin-bottom:8px">📖 卡牌剧情</h3>
+          <h3>卡牌剧情</h3>
           ${(detail?.episodes || []).length
             ? detail.episodes.map(e => `
               <div class="ep-row">
                 <span>${esc(e.title || '')}</span>
-                <span class="muted-sm">Lv.${e.releaseLevel ?? '—'} · 属性加成 ${(e.append || []).filter(Boolean).join(' / ') || '—'}</span>
+                <span class="muted-sm tnum">Lv.${e.releaseLevel ?? '暂无'} · 属性加成 ${(e.append || []).filter(Boolean).join(' / ') || '暂无'}</span>
               </div>`).join('')
             : `<div class="muted-sm">${detail ? '暂无剧情' : '剧情加载中…'}</div>`}
         </div>
-      </div>
-      <div class="card-panel">
-        <h3>ℹ️ 数据说明</h3>
-        <div style="font-size:13.5px;color:var(--text-2);line-height:2">
-          · 数据来源：<a href="https://bestdori.com/info/cards/${card.id}" target="_blank" rel="noopener">bestdori</a><br>
-          · 区域回退链：JP 主源 → CN（bilibili 特有卡）→ EN 兜底<br>
-          · 命名规范：<code>Bandori卡牌_编号_卡名_角色_突破前/后.png</code><br>
-          · 属性图例：${Object.entries(mod.attrNames).map(([k, v]) => `${attrDot(k, mod.attrColors, mod.attrNames)} ${esc(v)}`).join('　')}
-        </div>
-      </div>
+      </section>
+      <section class="sheet-block">
+        <h2>数据来源说明</h2>
+        <table class="info-table">
+          <tr><th>数据源</th><td><a href="https://bestdori.com/info/cards/${card.id}" target="_blank" rel="noopener">bestdori.com</a></td></tr>
+          <tr><th>区域回退</th><td>JP 主源 → CN（bilibili 特有卡）→ EN 兜底</td></tr>
+          <tr><th>命名规范</th><td class="mono">Bandori卡牌_编号_卡名_角色_突破前/后.png</td></tr>
+          <tr><th>属性图例</th><td>${Object.entries(mod.attrNames).map(([k, v]) => `${attrDot(k, mod.attrColors, mod.attrNames)}${esc(v)}`).join('　')}</td></tr>
+        </table>
+      </section>
     </div>`;
   }
 
@@ -255,55 +256,55 @@ function renderExtensionPanels(mod, card, detail) {
     const st = detail?.status || {};
     return `
     <div class="info-grid">
-      <div class="card-panel">
-        <h3 style="margin-bottom:10px">📊 数值（满级）</h3>
+      <section class="sheet-block">
+        <h2>满级数值</h2>
         ${st.vocal !== undefined
           ? `<table class="info-table">
-               <tr><th>Vo（Vocal）</th><td>${st.vocal ?? '—'}</td></tr>
-               <tr><th>Da（Dance）</th><td>${st.dance ?? '—'}</td></tr>
-               <tr><th>Vi（Visual）</th><td>${st.visual ?? '—'}</td></tr>
-               <tr><th>Me（Mental）</th><td>${st.mental ?? '—'}</td></tr>
+               <tr><th>Vocal</th><td>${st.vocal ?? '暂无'}</td></tr>
+               <tr><th>Dance</th><td>${st.dance ?? '暂无'}</td></tr>
+               <tr><th>Visual</th><td>${st.visual ?? '暂无'}</td></tr>
+               <tr><th>Mental</th><td>${st.mental ?? '暂无'}</td></tr>
              </table>`
           : `<div class="muted-sm">${detail ? '暂无数值数据' : '数值加载中…'}</div>`}
-      </div>
-      <div class="card-panel">
-        <h3 style="margin-bottom:10px">⚡ 技能与面板</h3>
+      </section>
+      <section class="sheet-block">
+        <h2>技能与面板</h2>
         ${(detail?.panels || []).length
           ? detail.panels.slice(0, 8).map(p => `<div class="ep-row"><span>${esc(p.skillTitle || '')}</span><span class="muted-sm">${esc(p.skillDesc || '')}</span></div>`).join('')
           : `<div class="muted-sm">${detail ? '暂无面板技能' : '加载中…'}</div>`}
         ${(detail?.supportSkills || []).length ? `
           <div class="sub-section">
-            <h3 style="margin-bottom:8px">🤝 支援技能</h3>
+            <h3>支援技能</h3>
             ${detail.supportSkills.slice(0, 6).map(s => `<div class="ep-row"><span>${esc(s.skillName || '')}</span><span class="muted-sm">${esc(s.skillDesc || '')}</span></div>`).join('')}
           </div>` : ''}
-      </div>
+      </section>
     </div>`;
   }
 
-  // Our Notes
   const skills = detail?.skills || [];
   return `
-  ${(detail?.pf || detail?.tc || detail?.vi) ? `
-  <div class="card-panel">
-    <h3 style="margin-bottom:10px">📊 三维数值</h3>
-    <table class="info-table">
-      <tr><th>Performance</th><td>${esc(detail.pf ?? '—')}</td></tr>
-      <tr><th>Technic</th><td>${esc(detail.tc ?? '—')}</td></tr>
-      <tr><th>Visual</th><td>${esc(detail.vi ?? '—')}</td></tr>
-    </table>
-  </div>
-  <div class="section-gap"></div>` : ''}
-  ${skills.length ? `
-  <div class="card-panel">
-    <h3 style="margin-bottom:10px">⚡ 技能等级表</h3>
-    ${skills.map(s => `
-      <div style="margin-bottom:16px">
-        <div style="font-weight:700;margin-bottom:6px">${esc(s.name)}${s.kind ? ` <span class="muted-sm">（${esc(s.kind)}）</span>` : ''}</div>
-        <table class="info-table">
-          ${(s.levels || []).map(([lv, desc]) => `<tr><th>${esc(lv)}</th><td>${esc(desc)}</td></tr>`).join('')}
-        </table>
-      </div>`).join('')}
-  </div>` : `<div class="card-panel"><div class="muted-sm">${detail ? '暂无技能详情' : '技能详情加载中…'}</div></div>`}`;
+  <div class="info-grid">
+    ${(detail?.pf || detail?.tc || detail?.vi) ? `
+    <section class="sheet-block">
+      <h2>三维数值</h2>
+      <table class="info-table">
+        <tr><th>Performance</th><td>${esc(detail.pf ?? '暂无')}</td></tr>
+        <tr><th>Technic</th><td>${esc(detail.tc ?? '暂无')}</td></tr>
+        <tr><th>Visual</th><td>${esc(detail.vi ?? '暂无')}</td></tr>
+      </table>
+    </section>` : ''}
+    <section class="sheet-block">
+      <h2>技能等级表</h2>
+      ${skills.length ? skills.map(s => `
+        <div style="margin-bottom:18px">
+          <div class="skill-name" style="margin-bottom:8px">${esc(s.name)}${s.kind ? ` <span class="muted-sm">（${esc(s.kind)}）</span>` : ''}</div>
+          <table class="info-table">
+            ${(s.levels || []).map(([lv, desc]) => `<tr><th>${esc(lv)}</th><td>${esc(desc)}</td></tr>`).join('')}
+          </table>
+        </div>`).join('')
+        : `<div class="muted-sm">${detail ? '暂无技能详情' : '技能详情加载中…'}</div>`}
+    </section>
+  </div>`;
 }
 
 export async function renderDetail(app, modKey, id, kindParam = null) {
@@ -329,7 +330,6 @@ export async function renderDetail(app, modKey, id, kindParam = null) {
   const newer = pos > 0 ? all[pos - 1] : null;
   const older = pos >= 0 && pos < all.length - 1 ? all[pos + 1] : null;
 
-  // 键盘 ← / → 翻卡
   const onKeyNav = e => {
     const tag = (e.target?.tagName || '').toLowerCase();
     if (tag === 'input' || tag === 'textarea' || tag === 'select') return;
@@ -359,46 +359,47 @@ export async function renderDetail(app, modKey, id, kindParam = null) {
     app.innerHTML = `
     <div class="detail-head">
       <div>
-        <a class="back" href="#/${mod.routeId}/cards">← 返回${esc(mod.shortName)}图鉴</a>
-        <div class="page-title" style="margin-top:8px">
+        <a class="back" href="#/${mod.routeId}/cards">${icon('arrowLeft', 14)}<span>返回${esc(mod.shortName)}图鉴</span></a>
+        <h1 class="page-title">
           ${mod.attrColors[card.attr] ? attrDot(card.attr, mod.attrColors, mod.attrNames) : ''}${esc(card.prefix || `卡面 #${card.id}`)}
-        </div>
-        <div class="page-desc">${esc(card.characterFullName || card.characterName || '—')} · ${esc(card.unitName || '—')} · ${esc(rarityLabel(card))} · #${card.id}</div>
+        </h1>
+        <p class="page-desc">${esc(card.characterFullName || card.characterName || '暂无')} · ${esc(card.unitName || '暂无')} · ${esc(rarityLabel(card))} · <span class="tnum">#${card.id}</span></p>
       </div>
       <div class="detail-head-acts">
-        ${card.spoiler ? '<span class="badge spoiler">剧透 · 未上线</span>' : ''}
-        <button class="btn small ${fav ? 'primary' : ''}" id="det-fav-btn">${fav ? '★ 已收藏' : '☆ 收藏'}</button>
+        ${card.spoiler ? '<span class="status-cell spoiler">剧透 · 未上线</span>' : ''}
+        <button class="btn small ${fav ? 'primary' : ''}" id="det-fav-btn">${icon(fav ? 'starFill' : 'star', 14)}<span>${fav ? '已收藏' : '收藏'}</span></button>
         ${fav ? `
         <select class="select small-sel" id="det-fav-group" title="收藏分组">
-          ${groups.map(g => `<option value="${esc(g)}" ${favEntry?.group === g ? 'selected' : ''}>📁 ${esc(g)}</option>`).join('')}
+          ${groups.map(g => `<option value="${esc(g)}" ${favEntry?.group === g ? 'selected' : ''}>分组：${esc(g)}</option>`).join('')}
         </select>` : ''}
       </div>
     </div>
 
     <div class="detail-pager">
-      ${newer ? `<button class="btn small" onclick="location.hash='${mod.detailHash(newer)}'">← 较新 #${newer.id}</button>` : '<span></span>'}
+      ${newer ? `<button class="btn ghost small" id="det-newer">${icon('arrowLeft', 14)}<span>较新 #${newer.id}</span></button>` : '<span></span>'}
       <span class="pager-pos">#${card.id} · 第 ${pos + 1} / ${all.length}（键盘 ← / → 翻卡）</span>
-      ${older ? `<button class="btn small" onclick="location.hash='${mod.detailHash(older)}'">较旧 #${older.id} →</button>` : '<span></span>'}
+      ${older ? `<button class="btn ghost small" id="det-older"><span>较旧 #${older.id}</span>${icon('arrowRight', 14)}</button>` : '<span></span>'}
     </div>
 
     <div class="detail-top">
       <div class="art-row ${boxes.length === 1 ? 'single' : ''}">
         ${boxes.map(b => renderArtBoxHtml(mod, card, b)).join('')}
       </div>
-      <div class="card-panel">
-        <h3 style="margin-bottom:10px">📋 基本资料</h3>
+      <section class="sheet-block">
+        <h2>基本资料</h2>
         <table class="info-table">${renderBasicInfoRows(mod, card, detail)}</table>
-        ${detail?.flavor ? `<div class="sub-section"><div style="font-size:13px;color:var(--text-2);line-height:1.8">💬 ${esc(detail.flavor)}</div></div>` : ''}
-      </div>
+        ${detail?.flavor ? `<div class="sub-section"><p class="skill-desc">${esc(detail.flavor)}</p></div>` : ''}
+      </section>
     </div>
 
-    <div class="section-gap"></div>
     ${renderExtensionPanels(mod, card, detail)}`;
 
-    // 绑定收藏与分组
+    app.querySelector('#det-newer')?.addEventListener('click', () => { location.hash = mod.detailHash(newer); });
+    app.querySelector('#det-older')?.addEventListener('click', () => { location.hash = mod.detailHash(older); });
+
     app.querySelector('#det-fav-btn').onclick = () => {
       const added = toggleFavorite(mod.apiMod, numId, favKind);
-      toast(added ? '已加入收藏夹 ★' : '已取消收藏');
+      toast(added ? '已加入收藏夹' : '已取消收藏');
       draw(latestDetail);
     };
     const grpSel = app.querySelector('#det-fav-group');
@@ -409,12 +410,10 @@ export async function renderDetail(app, modKey, id, kindParam = null) {
       };
     }
 
-    // 绑定卡面放大查看
     app.querySelectorAll('.img-wrap[data-zoom-src]').forEach(el => {
       el.onclick = () => openImageModal(el.dataset.zoomSrc, el.dataset.zoomCap || '');
     });
 
-    // 绑定下载 / 超分 / 对比滑块
     app.querySelectorAll('[data-act="dl"]').forEach(btn => {
       btn.onclick = async () => {
         if (!(await confirmCopyrightIfNeeded())) return;
@@ -423,7 +422,7 @@ export async function renderDetail(app, modKey, id, kindParam = null) {
           const r0 = await downloadOriginal(numId, k, mod.apiMod);
           if (!r0.ok || !r0.jobId) throw new Error(r0.error || '任务创建失败');
           registerJob(r0.jobId, `${card.prefix || `卡面 #${numId}`}`, { card: numId, kind: k, mod: mod.apiMod });
-          toast('已加入下载队列 · 进度见左下角「下载管理」');
+          toast('已加入下载队列，进度见左下角下载面板');
         } catch (e) {
           toast(`下载失败：${e.message}`, true);
         }
@@ -443,7 +442,7 @@ export async function renderDetail(app, modKey, id, kindParam = null) {
           registerJob(r0.jobId, `${card.prefix || `卡面 #${numId}`} · ${tier.toUpperCase()}超分`, {
             type: 'superres', card: numId, kind: k, tier, engine, mod: mod.apiMod,
           });
-          toast('已加入超分队列 ✨（原图缺失时自动级联下载）');
+          toast('已加入超分队列（原图缺失时自动级联下载）');
         } catch (e) {
           toast(`超分失败：${e.message}`, true);
         }
@@ -460,14 +459,13 @@ export async function renderDetail(app, modKey, id, kindParam = null) {
     });
   }
 
-  // 两段渲染：先秒出骨架，再异步补齐详情与缓存矩阵
   draw(null);
   fetchCardDetail(mod.apiMod, numId, kindForLookup)
     .then(d => draw(d))
     .catch(() => { /* 详情拉取失败保留索引骨架 */ });
 }
 
-// 全模块下载/超分完成事件：自动刷新当前正浏览的该卡详情页（即时出现「查看原图 / ⚖️ 对比超分」）
+// 全模块下载/超分完成事件：自动刷新当前正浏览的该卡详情页
 if (!window.__cardRadarDetailListener) {
   window.__cardRadarDetailListener = true;
   window.addEventListener('dl:done', e => {

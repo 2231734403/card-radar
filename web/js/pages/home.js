@@ -1,16 +1,46 @@
-// 四游戏统一首页渲染器（替代原版 4 份重复首页代码）
-import { getModule, cardUniqueKey } from '../modules/registry.js?v=2.0.0';
-import { fetchModuleStatus, probeSources } from '../api.js?v=2.0.0';
-import { ensureModuleIndex, getModuleCards, getModuleUpdatedAt } from '../store.js?v=2.0.0';
-import { esc, cardCellHtml, fmtDate, skeletonGridHtml } from '../ui.js?v=2.0.0';
-import { getFavorites } from '../userSettings.js?v=2.0.0';
+// 四游戏统一首页画廊渲染器
+// 含几何雷达星弧策展舞台、最新 3 卡交互扇形卡叠、本命组合直达条与 6 列高锐度画廊
+import { getModule, cardUniqueKey } from '../modules/registry.js?v=2.1.1';
+import { fetchModuleStatus, probeSources } from '../api.js?v=2.1.1';
+import { ensureModuleIndex, getModuleCards, getModuleUpdatedAt } from '../store.js?v=2.1.1';
+import { esc, cardCellHtml, fmtDate, skeletonGridHtml } from '../ui.js?v=2.1.1';
+import { getFavorites } from '../userSettings.js?v=2.1.1';
+import { icon } from '../icons.js?v=2.1.1';
+
+const RADAR_WATERMARK_SVG = `
+<svg class="home-stage-radar" viewBox="0 0 360 360" fill="none" aria-hidden="true">
+  <circle cx="220" cy="140" r="64" stroke="currentColor" stroke-width="1.2"/>
+  <circle cx="220" cy="140" r="118" stroke="currentColor" stroke-width="1.1" stroke-dasharray="6 6"/>
+  <circle cx="220" cy="140" r="172" stroke="currentColor" stroke-width="1"/>
+  <path d="M220 12V268M92 140H348" stroke="currentColor" stroke-width=".9" opacity=".6"/>
+  <path d="M120 74l3.5 9.5 9.5 3.5-9.5 3.5-3.5 9.5-3.5-9.5-9.5-3.5 9.5-3.5 3.5-9.5z" fill="currentColor"/>
+  <path d="M308 214l2.2 6 6 2.2-6 2.2-2.2 6-2.2-6-6-2.2 6-2.2 2.2-6z" fill="currentColor" opacity=".8"/>
+</svg>`;
+
+function renderFanStack(mod, latest) {
+  const picks = latest.slice(0, 3);
+  if (!picks.length) return '';
+  // 左: 第2张，中: 第1张最新，右: 第3张
+  const slots = [];
+  if (picks[1]) slots.push({ card: picks[1], cls: 'f-left' });
+  slots.push({ card: picks[0], cls: 'f-center' });
+  if (picks[2]) slots.push({ card: picks[2], cls: 'f-right' });
+
+  return `
+  <div class="fan-stack" aria-label="最新精选卡面速览">
+    ${slots.map(({ card, cls }) => `
+      <a class="fan-card ${cls}" href="${mod.detailHash(card)}" title="${esc(card.prefix)} · ${esc(card.characterName || '')}">
+        <img src="${mod.thumbUrl(card)}" alt="${esc(card.prefix)}"
+             onerror="if(!this.dataset.fb){this.dataset.fb=1;this.src='${mod.fallbackThumbUrl(card)}'}">
+      </a>`).join('')}
+  </div>`;
+}
 
 export async function renderHome(app, modId = 'pjsk') {
   const mod = getModule(modId);
   app.innerHTML = `
-    <div class="hero skeleton-hero shimmer"></div>
-    <div class="section-gap"></div>
-    ${skeletonGridHtml(8)}`;
+    <div class="skeleton-head shimmer" style="height:220px;border-radius:22px"></div>
+    ${skeletonGridHtml(12, 'home-grid')}`;
 
   try {
     const [, status] = await Promise.all([
@@ -21,9 +51,9 @@ export async function renderHome(app, modId = 'pjsk') {
     if (!cards.length) {
       app.innerHTML = `
       <div class="placeholder-hero">
-        <div class="big">${mod.icon}</div>
+        <div class="big">${icon('image', 26)}</div>
         <h2>还没有 ${esc(mod.name)} 数据</h2>
-        <p>请先运行项目里的 <code>${esc(mod.emptyCmd)}</code> 完成首次抓取，<br>完成后刷新本页面即可浏览与下载。</p>
+        <p>请先运行项目中的 <code>${esc(mod.emptyCmd)}</code> 完成首次抓取，完成后刷新本页面即可浏览与下载。</p>
       </div>`;
       return;
     }
@@ -36,106 +66,134 @@ export async function renderHome(app, modId = 'pjsk') {
     }).slice(0, 12);
 
     const maxId = Math.max(...cards.map(c => c.id));
-    const updated = status?.lastRun ? fmtDate(status.lastRun) : (getModuleUpdatedAt() ? fmtDate(getModuleUpdatedAt(mod.apiMod)) : '—');
+    const updated = status?.lastRun
+      ? fmtDate(status.lastRun)
+      : (getModuleUpdatedAt(mod.apiMod) ? fmtDate(getModuleUpdatedAt(mod.apiMod)) : '暂无');
     const cnt = status?.lastCounts;
     const offline = Boolean(cnt?.offline);
     const partial = status?.lastResult === 'partial';
-    const cntHint = offline
-      ? '离线降级模式（已保留本地缓存索引）'
-      : cnt
-        ? `新下载 ${cnt.downloaded ?? 0} · 跳过 ${cnt.skipped ?? 0}${cnt.failed ? ` · 失败 ${cnt.failed}` : ''}`
-        : '增量模式 · 已有卡面自动跳过';
 
     const favMap = getFavorites();
     const modFavCount = cards.filter(c => Boolean(favMap[cardUniqueKey(mod.apiMod, c)])).length;
 
-    let extraCountHint = mod.sourceName;
+    let countDisplay = `${cards.length.toLocaleString()} 张`;
     if (mod.apiMod === 'onotes') {
       const mCnt = cards.filter(c => c.cardKind !== 'support').length;
-      extraCountHint = `角色卡 ${mCnt} · 支援卡 ${cards.length - mCnt}`;
+      countDisplay = `${cards.length} 张（角色 ${mCnt} / 支援 ${cards.length - mCnt}）`;
     }
 
+    const presentUnits = new Set(cards.map(c => c.unitName).filter(Boolean));
+    const quickUnits = mod.unitOrder.filter(u => presentUnits.has(u));
+
+    const engineSummary = status?.aiEngine
+      ? 'Real-ESRGAN AI 引擎就绪（GPU 串行保护）'
+      : 'Pillow 渐进抗锯齿超分就绪';
+    const syncNote = offline
+      ? '离线降级缓存中'
+      : partial
+        ? `部分资源自愈重试中${status?.retryPending ? `（待重试 ${status.retryPending}）` : ''}`
+        : `计划同步：${mod.schedule}`;
+
     app.innerHTML = `
-  <div class="hero">
-    <div class="hero-top-row">
-      <h1>卡牌雷达 · <span class="hl">${esc(mod.name)}图鉴</span></h1>
-      <span class="source-pill" id="home-source-pill">探测源站状态…</span>
+  <section class="home-stage">
+    ${RADAR_WATERMARK_SVG}
+    <div class="home-stage-main">
+      <div class="home-stage-copy">
+        <h1>${esc(mod.shortName)} <span class="hl">卡面画廊</span></h1>
+        <p>${esc(mod.heroDesc)}</p>
+        <div class="home-stage-acts">
+          <button class="btn primary" id="home-go-all">${icon('grid', 16)}<span>浏览全部卡面</span></button>
+          <button class="inline-link" id="home-go-recent">近 30 天新卡 →</button>
+          <a class="inline-link" href="#/favorites">我的收藏 (${modFavCount}) →</a>
+        </div>
+      </div>
+      ${renderFanStack(mod, latest)}
     </div>
-    <p>${esc(mod.heroDesc)}</p>
-    <div class="actions">
-      <button class="btn primary" onclick="location.hash='#/${mod.routeId}/cards'">🗂️ 浏览全部卡面</button>
-      <button class="btn" id="home-go-recent">🆕 近期新卡</button>
-      <button class="btn" onclick="location.hash='#/favorites'">⭐ 我的收藏（${modFavCount}）</button>
-      <button class="btn" onclick="location.hash='#/about'">📅 架构与策略</button>
-    </div>
-  </div>
-  <div class="stats">
-    <div class="stat-tile">
-      <div class="label">卡面总数</div>
-      <div class="value">${cards.length}</div>
-      <div class="hint">${esc(extraCountHint)}</div>
-    </div>
-    <div class="stat-tile">
-      <div class="label">最新编号</div>
-      <div class="value">#${maxId}</div>
-      <div class="hint">${esc(latest[0]?.prefix || '')}</div>
-    </div>
-    <div class="stat-tile">
-      <div class="label">上次同步</div>
-      <div class="value" style="font-size:17px;line-height:1.4">${esc(updated)}</div>
-      <div class="hint">${partial ? '<span class="warn-txt">⚠ 部分资源失败，重试队列自愈中</span> · ' : ''}${esc(cntHint)}</div>
-    </div>
-    <div class="stat-tile">
-      <div class="label">自动同步计划</div>
-      <div class="value" style="font-size:17px;line-height:1.4">${esc(mod.schedule)}</div>
-      <div class="hint">已缓存高清图 ${status?.originalsCount ?? 0} 张（${status?.cacheMB ?? 0} MB）${status?.retryPending ? ` · 待重试 ${status.retryPending}` : ''}</div>
-    </div>
-  </div>
-  <div class="home-sec-head">
-    <h2>🆕 最新卡面</h2>
-    <a href="#/${mod.routeId}/cards">查看全部 ${cards.length} 张 →</a>
-  </div>
-  <div class="card-grid">${latest.map(c => cardCellHtml(c, mod.apiMod)).join('')}</div>
-  <div class="section-gap"></div>
-  <div class="card-panel status-banner">
-    <span style="font-size:24px">${mod.icon}</span>
-    <div style="flex:1;min-width:240px">
-      <div style="font-weight:700">本地镜像微内核运行中${status?.version ? ` · v${esc(status.version)}` : ''}</div>
-      <div style="font-size:12.5px;color:var(--text-3)">
-        ${status?.aiEngine ? '🚀 Real-ESRGAN AI 引擎就绪（GPU 串行保护）' : '🎨 Pillow 渐进抗锯齿超分就绪（AI 引擎未安装时自动回退）'} · 按需抓图省空间
+
+    <div class="telemetry-strip" aria-label="图鉴概览">
+      <div class="telemetry-items">
+        <div class="tel-item">
+          <span class="tel-label">已收录卡面</span>
+          <span class="tel-val">${esc(countDisplay)}</span>
+        </div>
+        <div class="tel-item">
+          <span class="tel-label">最新编号</span>
+          <span class="tel-val">#${maxId}</span>
+        </div>
+        <div class="tel-item">
+          <span class="tel-label">上次同步</span>
+          <span class="tel-val">${esc(updated)}</span>
+        </div>
+        <div class="tel-item">
+          <span class="tel-label">原图缓存</span>
+          <span class="tel-val">${status?.cacheMB ?? 0} MB</span>
+        </div>
+        <div class="tel-item">
+          <span class="tel-label">数据源</span>
+          <span class="tel-val" id="home-source-val">检测中…</span>
+        </div>
       </div>
     </div>
-    <button class="btn small" onclick="location.hash='#/settings'">⚙️ 设置与缓存</button>
-  </div>`;
+  </section>
 
+  ${quickUnits.length ? `
+  <nav class="unit-rail" aria-label="按${esc(mod.unitLabel)}快捷直达">
+    <span class="unit-rail-label">按${esc(mod.unitLabel)}直达</span>
+    ${quickUnits.map(u => `<button class="unit-pill" data-go-unit="${esc(u)}">${esc(u)}</button>`).join('')}
+  </nav>` : ''}
+
+  <div class="home-sec-head">
+    <h2>最新收录</h2>
+    <a href="#/${mod.routeId}/cards">查看全部 ${cards.length.toLocaleString()} 张 →</a>
+  </div>
+  <div class="card-grid home-grid">${latest.map(c => cardCellHtml(c, mod.apiMod)).join('')}</div>
+
+  <footer class="footer-strip">
+    <span>本地微内核运行中${status?.version ? ` · v${esc(status.version)}` : ''} · ${esc(engineSummary)} · ${esc(syncNote)}</span>
+    <a class="inline-link" href="#/settings">管理设置与缓存 →</a>
+  </footer>`;
+
+    app.querySelector('#home-go-all').onclick = () => {
+      location.hash = `#/${mod.routeId}/cards`;
+    };
     app.querySelector('#home-go-recent').onclick = () => {
       sessionStorage.setItem('cardRadar.openRecent', mod.routeId);
       location.hash = `#/${mod.routeId}/cards`;
     };
+    app.querySelectorAll('[data-go-unit]').forEach(btn => {
+      btn.onclick = () => {
+        sessionStorage.setItem('cardRadar.openUnit', JSON.stringify({
+          mod: mod.routeId,
+          unit: btn.dataset.goUnit,
+        }));
+        location.hash = `#/${mod.routeId}/cards`;
+      };
+    });
 
     // 异步探测数据源连通性（不阻塞首屏渲染）
     probeSources(false).then(res => {
-      const pill = app.querySelector('#home-source-pill');
-      if (!pill) return;
+      const el = app.querySelector('#home-source-val');
+      if (!el) return;
       const src = res?.sources?.[mod.apiMod];
+      const host = mod.sourceName.split('（')[0].split(' ')[0];
       if (src?.ok) {
-        pill.className = 'source-pill ok';
-        pill.textContent = `● 数据源在线 · ${src.channel} ${src.latencyMs}ms`;
+        el.className = 'tel-val ok';
+        el.textContent = `${host} · 在线 ${src.latencyMs}ms`;
       } else {
-        pill.className = 'source-pill offline';
-        pill.textContent = '● 数据源不可达 · 展示本地缓存';
+        el.className = 'tel-val offline';
+        el.textContent = `${host} · 离线缓存`;
       }
     }).catch(() => {
-      const pill = app.querySelector('#home-source-pill');
-      if (pill) {
-        pill.className = 'source-pill offline';
-        pill.textContent = '● 离线缓存模式';
+      const el = app.querySelector('#home-source-val');
+      if (el) {
+        el.className = 'tel-val offline';
+        el.textContent = '离线缓存模式';
       }
     });
   } catch (e) {
     app.innerHTML = `
     <div class="placeholder-hero">
-      <div class="big">🔌</div>
+      <div class="big">${icon('alert', 26)}</div>
       <h2>数据服务未就绪</h2>
       <p>${esc(e.message)}。请运行 <code>scripts\\verify_setup.cmd</code> 自检修复。</p>
     </div>`;

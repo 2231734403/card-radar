@@ -4,8 +4,9 @@ import {
   BANDORI_ATTR_COLORS, BANDORI_ATTR_NAMES,
   ONOTES_ATTR_COLORS, ONOTES_ATTR_NAMES, ONOTES_RARITY_ICON,
   getModule, cardUniqueKey,
-} from './modules/registry.js?v=2.0.0';
-import { getSettings, setSetting, isFavorite, toggleFavorite } from './userSettings.js?v=2.0.0';
+} from './modules/registry.js?v=2.1.1';
+import { getSettings, setSetting, isFavorite, toggleFavorite } from './userSettings.js?v=2.1.1';
+import { icon } from './icons.js?v=2.1.1';
 
 export {
   ATTR_COLORS, ATTR_NAMES,
@@ -21,7 +22,7 @@ export function esc(s) {
 
 export function attrDot(attr, colors = ATTR_COLORS, names = ATTR_NAMES) {
   if (!attr) return '';
-  const c = colors[attr] || '#999';
+  const c = colors[attr] || '#9ca3af';
   const n = names[attr] || attr;
   return `<span class="attr-dot" style="background:${c}" title="属性：${esc(n)}"></span>`;
 }
@@ -34,7 +35,7 @@ export function attrBadge(attr) {
 }
 
 export function rarityStars(n) {
-  return `<span class="stars">${'<span>★</span>'.repeat(Number(n) || 1)}</span>`;
+  return `<span class="stars" aria-label="${Number(n) || 1} 星">${'<span>★</span>'.repeat(Number(n) || 1)}</span>`;
 }
 
 export function spoilerTag(isSpoiler) {
@@ -42,7 +43,7 @@ export function spoilerTag(isSpoiler) {
 }
 
 export function fmtDate(ms) {
-  if (!ms) return '未知';
+  if (!ms) return '暂无';
   const d = new Date(Number.isNaN(Number(ms)) ? ms : Number(ms));
   if (Number.isNaN(d.getTime())) return String(ms);
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
@@ -51,7 +52,7 @@ export function fmtDate(ms) {
 export function fmtReleaseLabel(ts) {
   if (!ts) return '未上线';
   const d = new Date(Number(ts));
-  if (Number.isNaN(d.getTime())) return '未知';
+  if (Number.isNaN(d.getTime())) return '暂无';
   if (d.getFullYear() > 2035) return '未公布';
   return fmtDate(ts);
 }
@@ -59,7 +60,7 @@ export function fmtReleaseLabel(ts) {
 export function rarityLabel(card) {
   if (card.rarityType === 'rarity_birthday') return '生日';
   if (typeof card.rarity === 'number' || /^\d+$/.test(String(card.rarity))) return `${card.rarity}★`;
-  return String(card.rarity === '特殊' ? 'EX' : card.rarity || '—');
+  return String(card.rarity === '特殊' ? 'EX' : card.rarity || '暂无');
 }
 
 export function toast(msg, isError = false) {
@@ -76,9 +77,9 @@ export function toast(msg, isError = false) {
   el._t = setTimeout(() => el.classList.remove('show'), 3600);
 }
 
-/** 骨架屏加载网格（替代纯文字「正在加载」） */
-export function skeletonGridHtml(count = 12) {
-  return `<div class="card-grid skeleton-grid">${Array.from({ length: count }, () => `
+/** 骨架屏加载网格 */
+export function skeletonGridHtml(count = 10, extraClass = '') {
+  return `<div class="card-grid skeleton-grid ${extraClass}">${Array.from({ length: count }, () => `
     <div class="skel-card">
       <div class="skel-thumb shimmer"></div>
       <div class="skel-meta">
@@ -88,7 +89,7 @@ export function skeletonGridHtml(count = 12) {
     </div>`).join('')}</div>`;
 }
 
-/** 简易图片放大弹窗（支持 Esc / 点击任意处关闭） */
+/** 图片放大灯箱（支持 Esc / 点击空白关闭） */
 export function openImageModal(src, caption = '') {
   closeTopModal();
   const mask = document.createElement('div');
@@ -96,7 +97,7 @@ export function openImageModal(src, caption = '') {
   mask.dataset.modal = '1';
   mask.innerHTML = `
     <div class="modal-img-stage">
-      <img src="${esc(src)}" alt="预览">
+      <img src="${esc(src)}" alt="卡面预览">
       ${caption ? `<div class="modal-caption">${esc(caption)}</div>` : ''}
     </div>
     <span class="close-hint">点击空白处或按 Esc 关闭</span>`;
@@ -109,7 +110,7 @@ export function openImageModal(src, caption = '') {
 }
 
 /** 原图 vs 超分交互对比滑块（支持鼠标/触摸拖拽与左右方向键微调） */
-export function openCompareModal(origUrl, srUrl, labelOrig = '原图', labelSr = '超分图') {
+export function openCompareModal(origUrl, srUrl, labelOrig = 'PNG 原图', labelSr = '超分图') {
   closeTopModal();
   const mask = document.createElement('div');
   mask.className = 'modal-mask compare-modal';
@@ -118,13 +119,13 @@ export function openCompareModal(origUrl, srUrl, labelOrig = '原图', labelSr =
     <div class="compare-shell" role="dialog" aria-label="画质对比">
       <div class="compare-head">
         <div>
-          <b>⚖️ 原图 vs 超分画质对比</b>
+          <b>原图与超分画质对比</b>
           <span class="compare-sub">拖动中间滑块或按 ← / → 微调分割线</span>
         </div>
         <div class="compare-head-acts">
           <a class="btn small" href="${esc(origUrl)}" target="_blank" rel="noopener">原图新窗</a>
           <a class="btn small primary" href="${esc(srUrl)}" target="_blank" rel="noopener">超分新窗</a>
-          <button class="btn small" id="cmp-close">✕ 关闭</button>
+          <button class="btn ghost small" id="cmp-close" aria-label="关闭">${icon('close', 16)}<span>关闭</span></button>
         </div>
       </div>
       <div class="compare-stage" id="cmp-stage">
@@ -135,7 +136,7 @@ export function openCompareModal(origUrl, srUrl, labelOrig = '原图', labelSr =
         <span class="compare-tag left">${esc(labelOrig)}</span>
         <span class="compare-tag right">${esc(labelSr)}</span>
         <div class="compare-divider" id="cmp-divider" style="left:50%">
-          <div class="compare-knob">↔</div>
+          <div class="compare-knob">${icon('compare', 16)}</div>
         </div>
       </div>
     </div>`;
@@ -184,7 +185,7 @@ export function openCompareModal(origUrl, srUrl, labelOrig = '原图', labelSr =
   document.body.appendChild(mask);
 }
 
-/** 首次下载/导出前的「仅个人学习研究使用」轻量二次确认（确认一次后记住） */
+/** 首次下载/导出前的「仅个人学习研究使用」轻量确认 */
 export function confirmCopyrightIfNeeded() {
   if (getSettings().copyrightAck) return Promise.resolve(true);
   return new Promise(resolve => {
@@ -193,12 +194,12 @@ export function confirmCopyrightIfNeeded() {
     mask.dataset.modal = '1';
     mask.innerHTML = `
       <div class="dialog-card">
-        <h3>📜 素材使用提示</h3>
-        <p>卡牌雷达抓取的卡面图像与游戏资料版权均归 <b>SEGA / Colorful Palette / Bushiroad / Craft Egg / Bandai Namco</b> 及相关权利方所有。</p>
-        <p>下载的原图与超分图像<b>仅限个人欣赏、学习与研究用途</b>，请勿二次公开分发或用于任何商业行为。</p>
+        <h3>素材使用提示</h3>
+        <p>卡牌雷达抓取的卡面图像与游戏资料版权归 <b>SEGA / Colorful Palette / Bushiroad / Craft Egg / Bandai Namco</b> 及相关权利方所有。</p>
+        <p>下载的原图与超分图像<b>仅限个人欣赏、学习与研究用途</b>，请勿二次公开分发或用于商业行为。</p>
         <div class="dialog-actions">
-          <button class="btn" id="cr-cancel">取消</button>
-          <button class="btn primary" id="cr-ok">我已了解，继续下载</button>
+          <button class="btn small" id="cr-cancel">取消</button>
+          <button class="btn small primary" id="cr-ok">我已了解，继续下载</button>
         </div>
       </div>`;
     const finish = ok => {
@@ -221,16 +222,16 @@ export function openShortcutsModal() {
   mask.dataset.modal = '1';
   mask.innerHTML = `
     <div class="dialog-card">
-      <h3>⌨️ 键盘快捷键</h3>
+      <h3>键盘快捷键</h3>
       <div class="kbd-list">
         <div class="kbd-row"><span>聚焦图鉴搜索框</span><kbd>/</kbd></div>
-        <div class="kbd-row"><span>详情页切换较新 / 较旧卡面</span><span><kbd>←</kbd> / <kbd>→</kbd></span></div>
-        <div class="kbd-row"><span>切换浅色 / 深色外观</span><kbd>D</kbd></div>
-        <div class="kbd-row"><span>打开本快捷键帮助</span><kbd>?</kbd></div>
-        <div class="kbd-row"><span>关闭弹窗或清空搜索聚焦</span><kbd>Esc</kbd></div>
+        <div class="kbd-row"><span>详情页切换较新或较旧卡面</span><span><kbd>←</kbd> <kbd>→</kbd></span></div>
+        <div class="kbd-row"><span>切换浅色画廊与深色暗室</span><kbd>D</kbd></div>
+        <div class="kbd-row"><span>打开快捷键说明</span><kbd>?</kbd></div>
+        <div class="kbd-row"><span>关闭弹窗或取消搜索聚焦</span><kbd>Esc</kbd></div>
       </div>
       <div class="dialog-actions">
-        <button class="btn primary" id="kbd-ok">知道了</button>
+        <button class="btn small primary" id="kbd-ok">知道了</button>
       </div>
     </div>`;
   mask.querySelector('#kbd-ok').onclick = () => mask.remove();
@@ -247,8 +248,7 @@ export function closeTopModal() {
   return false;
 }
 
-/** 统一网格卡片渲染（支持普通浏览 / 批量选择模式 / 一键收藏星标）
- *  严守 T17：thumb-wrap 内 img 使用 absolute inset:0 锁死 1:1 比例 */
+/** 统一网格卡片渲染（严守 T17：thumb-wrap > img.card-img 使用 absolute inset:0 锁死 1:1 比例） */
 export function cardCellHtml(c, modKey = 'pjsk', opts = {}) {
   const mod = getModule(modKey);
   const apiMod = mod.apiMod;
@@ -281,19 +281,19 @@ export function cardCellHtml(c, modKey = 'pjsk', opts = {}) {
          title="稀有度：${esc(c.rarity)}" draggable="false" loading="lazy">` : '';
 
   const checkHtml = batchMode
-    ? `<span class="cell-check ${selected ? 'checked' : ''}">${selected ? '✓' : ''}</span>`
+    ? `<span class="cell-check ${selected ? 'checked' : ''}">${selected ? icon('check', 14) : ''}</span>`
     : `<button class="cell-fav ${fav ? 'on' : ''}" data-fav-mod="${esc(apiMod)}" data-fav-id="${c.id}"
-         data-fav-kind="${esc(kindForFav)}" title="${fav ? '取消收藏' : '加入收藏'}"
-         onclick="window.__toggleCardFav(this);event.stopPropagation()">${fav ? '★' : '☆'}</button>`;
+         data-fav-kind="${esc(kindForFav)}" title="${fav ? '取消收藏' : '加入收藏'}" aria-label="${fav ? '取消收藏' : '加入收藏'}"
+         onclick="window.__toggleCardFav(this);event.stopPropagation()">${icon(fav ? 'starFill' : 'star', 14)}</button>`;
 
   const clickAttr = batchMode
     ? `data-batch-key="${esc(key)}" data-card-id="${c.id}" data-mod="${esc(apiMod)}" data-kind="${esc(mod.defaultArtKind(c))}"`
     : `onclick="location.hash='${hash}'"`;
 
   return `
-  <div class="card-cell ${batchMode ? 'batch-item' : ''} ${selected ? 'selected' : ''}" ${clickAttr}>
+  <article class="card-cell ${batchMode ? 'batch-item' : ''} ${selected ? 'selected' : ''}" ${clickAttr}>
     <div class="thumb-wrap">
-      <img src="${thumb}" loading="lazy" alt="${esc(c.prefix)}"
+      <img class="card-img" src="${thumb}" loading="lazy" alt="${esc(c.prefix)}"
            onerror="if(!this.dataset.fb){this.dataset.fb=1;this.src='${fallback}'}else{this.onerror=null;this.style.display='none';this.parentElement.classList.add('no-thumb')}">
       ${badge}
       ${spoilerTag(c.spoiler)}
@@ -305,11 +305,11 @@ export function cardCellHtml(c, modKey = 'pjsk', opts = {}) {
     <div class="meta">
       <div class="prefix" title="${esc(c.prefix)}">${esc(c.prefix)}</div>
       <div class="sub">
-        <span>${esc(c.characterName || '—')}</span>
-        <span>#${c.id}</span>
+        <span>${esc(c.characterName || '暂无')}</span>
+        <span class="tnum">#${c.id}</span>
       </div>
     </div>
-  </div>`;
+  </article>`;
 }
 
 /** 统一列表行视图 */
@@ -329,28 +329,28 @@ export function cardRowHtml(c, modKey = 'pjsk', opts = {}) {
     : `onclick="location.hash='${hash}'"`;
 
   return `
-  <div class="card-cell ${batchMode ? 'batch-item' : ''} ${selected ? 'selected' : ''}" ${clickAttr}>
+  <article class="card-cell ${batchMode ? 'batch-item' : ''} ${selected ? 'selected' : ''}" ${clickAttr}>
     <div class="thumb-wrap">
-      <img src="${thumb}" loading="lazy" alt="${esc(c.prefix)}"
+      <img class="card-img" src="${thumb}" loading="lazy" alt="${esc(c.prefix)}"
            onerror="this.style.display='none';this.parentElement.classList.add('no-thumb')">
-      ${batchMode ? `<span class="cell-check ${selected ? 'checked' : ''}">${selected ? '✓' : ''}</span>` : ''}
+      ${batchMode ? `<span class="cell-check ${selected ? 'checked' : ''}">${selected ? icon('check', 14) : ''}</span>` : ''}
     </div>
     <div class="meta">
       <div class="prefix">
         ${attrDot(c.attr, mod.attrColors, mod.attrNames)}${esc(c.prefix)}
-        ${c.spoiler ? '<span class="badge spoiler">剧透</span>' : ''}
+        ${c.spoiler ? '<span class="status-cell spoiler" style="margin-left:8px">剧透</span>' : ''}
       </div>
       <div class="sub">
-        <span>${esc(c.characterName || '—')}</span>
+        <span>${esc(c.characterName || '暂无')}</span>
         <span>${esc(c.unitName || '')}</span>
         <span>${esc(rarityLabel(c))}</span>
-        <span>#${c.id}</span>
+        <span class="tnum">#${c.id}</span>
         ${!batchMode ? `<button class="btn tiny fav-inline ${fav ? 'on' : ''}"
           data-fav-mod="${esc(apiMod)}" data-fav-id="${c.id}" data-fav-kind="${esc(kindForFav)}"
-          onclick="window.__toggleCardFav(this);event.stopPropagation()">${fav ? '★ 已收藏' : '☆ 收藏'}</button>` : ''}
+          onclick="window.__toggleCardFav(this);event.stopPropagation()">${icon(fav ? 'starFill' : 'star', 13)}<span>${fav ? '已收藏' : '收藏'}</span></button>` : ''}
       </div>
     </div>
-  </div>`;
+  </article>`;
 }
 
 // 挂载全局卡片收藏切换（内联 onclick 零闪烁更新）
@@ -361,10 +361,11 @@ window.__toggleCardFav = btn => {
   const added = toggleFavorite(mod, id, kind);
   btn.classList.toggle('on', added);
   if (btn.classList.contains('fav-inline')) {
-    btn.textContent = added ? '★ 已收藏' : '☆ 收藏';
+    btn.innerHTML = `${icon(added ? 'starFill' : 'star', 13)}<span>${added ? '已收藏' : '收藏'}</span>`;
   } else {
-    btn.textContent = added ? '★' : '☆';
+    btn.innerHTML = icon(added ? 'starFill' : 'star', 14);
     btn.title = added ? '取消收藏' : '加入收藏';
+    btn.setAttribute('aria-label', btn.title);
   }
-  toast(added ? '已加入收藏夹 ★' : '已从收藏夹移除');
+  toast(added ? '已加入收藏夹' : '已从收藏夹移除');
 };

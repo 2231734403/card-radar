@@ -1,9 +1,5 @@
-// 统一下载与超分管理面板（左下角可拖动 FAB）
-// 强化项：
-//  - 准确展示全部四模块形态标签（kindLabel，修复原版全显示「突破前」Bug）
-//  - 筛选标签页（全部 / 进行中 / 已完成 / 失败）
-//  - 失败与服务重启中断任务支持一键「↻ 重试」
-//  - 严守 T9：面板展开使用 display:flex + 列表 flex:1; min-height:0 保证平滑滚动
+// 统一下载与超分管理面板（左下角可拖动渐变 FAB）
+// 严守 T9：面板展开使用 display:flex + 列表 flex:1; min-height:0 保证平滑滚动
 import {
   downloadProgress,
   downloadJobs,
@@ -11,9 +7,10 @@ import {
   clearFinishedJobs,
   superresImage,
   retryJob,
-} from './api.js?v=2.0.0';
-import { getSettings } from './userSettings.js?v=2.0.0';
-import { toast } from './ui.js?v=2.0.0';
+} from './api.js?v=2.1.1';
+import { getSettings } from './userSettings.js?v=2.1.1';
+import { toast } from './ui.js?v=2.1.1';
+import { icon } from './icons.js?v=2.1.1';
 
 const FAB_POS_KEY = 'dlfab_pos';
 
@@ -50,7 +47,7 @@ function applyFabPos() {
 function placePanelNearFab() {
   if (!panelEl || !fabEl) return;
   const fr = fabEl.getBoundingClientRect();
-  const pw = panelEl.offsetWidth || 380;
+  const pw = panelEl.offsetWidth || 390;
   const ph = panelEl.offsetHeight || 360;
   let x = fr.left;
   let y = fr.top - ph - 12;
@@ -111,12 +108,8 @@ function ensureDom() {
   fabEl = document.createElement('button');
   fabEl.className = 'dlpanel-fab';
   fabEl.title = '下载管理 · 按住可拖动，轻点开合面板';
-  fabEl.innerHTML = `<span class="dlpanel-fab-ico">
-      <svg viewBox="0 0 24 24" width="24" height="24" aria-hidden="true">
-        <path d="M12 3v11m0 0l-5-5m5 5l5-5M5 20h14" stroke="#fff" stroke-width="2.6"
-              stroke-linecap="round" stroke-linejoin="round" fill="none"/>
-      </svg>
-    </span>
+  fabEl.setAttribute('aria-label', '打开下载与超分队列');
+  fabEl.innerHTML = `<span class="dlpanel-fab-ico">${icon('download', 22)}</span>
     <span class="dlpanel-badge" style="display:none">0</span>`;
   setupFabDrag();
 
@@ -125,10 +118,10 @@ function ensureDom() {
   panelEl.style.display = 'none';
   panelEl.innerHTML = `
     <div class="dlpanel-head">
-      <span class="dlpanel-title">⬇️ 下载与超分队列</span>
+      <span class="dlpanel-title">${icon('download', 16)}<span>下载与超分队列</span></span>
       <span class="dlpanel-hint" id="dlpanel-hint"></span>
-      <button class="dlpanel-act" id="dlpanel-clear" title="清除已结束的任务">🧹</button>
-      <button class="dlpanel-act" id="dlpanel-close" title="收起">✕</button>
+      <button class="dlpanel-act" id="dlpanel-clear" title="清除已结束任务" aria-label="清除已结束任务">${icon('trash', 15)}</button>
+      <button class="dlpanel-act" id="dlpanel-close" title="收起" aria-label="收起面板">${icon('close', 15)}</button>
     </div>
     <div class="dlpanel-tabs" id="dlpanel-tabs">
       <button class="dltab on" data-f="all">全部</button>
@@ -195,44 +188,45 @@ function itemHtml(j) {
     if (isSR && j.phase === 'download') {
       const pct = j.total ? Math.min(100, Math.round((j.downloaded / j.total) * 100)) : 0;
       fill = j.total ? pct : 8;
-      status = `前置下载原图 ${pct}% · ${fmtMB(j.downloaded)} / ${fmtMB(j.total)}MB · ${j.source || ''}`;
+      status = `前置下载原图 ${pct}% · ${fmtMB(j.downloaded)} / ${fmtMB(j.total)} MB${j.source ? ` · ${j.source}` : ''}`;
     } else if (isSR && j.phase === 'ai') {
       const pct = Math.max(0, Math.min(100, j.srProgress || 0));
       fill = pct;
       indet = !pct;
-      status = `🧪 AI 超分推理中（GPU 串行保护）${pct ? ` ${pct}%` : ''}`;
+      status = `AI 超分推理中（GPU 串行保护）${pct ? ` ${pct}%` : ''}`;
     } else if (isSR) {
       indet = true;
-      status = '✨ Pillow 渐进抗锯齿超分中…';
+      status = 'Pillow 渐进抗锯齿超分中…';
     } else {
       const pct = j.total ? Math.min(100, Math.round((j.downloaded / j.total) * 100)) : 0;
       fill = j.total ? pct : 8;
       status = j.total
-        ? `下载中 ${pct}% · ${fmtMB(j.downloaded)} / ${fmtMB(j.total)}MB · ${j.source || ''}`
-        : `正在连接源站…（已收 ${fmtMB(j.downloaded)}MB）`;
+        ? `下载中 ${pct}% · ${fmtMB(j.downloaded)} / ${fmtMB(j.total)} MB${j.source ? ` · ${j.source}` : ''}`
+        : `正在连接源站…（已收 ${fmtMB(j.downloaded)} MB）`;
     }
   } else if (j.state === 'done') {
     const engTag = !isSR ? '' : j.engine === 'ai' ? ' · AI' : j.engineFallback ? ' · AI失败回退' : ' · Pillow';
-    status = (j.already ? '已存在于「下载」目录' : '✓ 已保存到「下载」目录') + engTag;
+    status = (j.already ? '已存在于「下载」目录' : '已保存到「下载」目录') + engTag;
   } else if (j.state === 'error') {
-    status = `✕ ${j.error || '未知失败'}`;
+    status = j.error || '未知失败';
   }
 
   let actBtn = '';
   if (!isSR && j.state === 'done' && j.card) {
-    actBtn = `<button class="dlitem-btn" onclick="window.__dlSR('${escAttr(j.jobId)}');event.stopPropagation()" title="按设置页档位发起超分">✨ 超分</button>`;
+    actBtn = `<button class="dlitem-btn" onclick="window.__dlSR('${escAttr(j.jobId)}');event.stopPropagation()" title="按设置页档位发起超分">${icon('spark', 12)}<span>超分</span></button>`;
   } else if (j.state === 'error') {
-    actBtn = `<button class="dlitem-btn retry" onclick="window.__dlRetry('${escAttr(j.jobId)}');event.stopPropagation()" title="重新执行该任务">↻ 重试</button>`;
+    actBtn = `<button class="dlitem-btn retry" onclick="window.__dlRetry('${escAttr(j.jobId)}');event.stopPropagation()" title="重新执行该任务">${icon('refresh', 12)}<span>重试</span></button>`;
   }
 
   const viewUrl = j.state === 'done' ? (j.url || '') : '';
   const delBtn = j.state !== 'running'
-    ? `<button class="dlitem-del" onclick="window.__dlDel('${escAttr(j.jobId)}');event.stopPropagation()" title="删除记录">✕</button>`
+    ? `<button class="dlitem-del" onclick="window.__dlDel('${escAttr(j.jobId)}');event.stopPropagation()" title="删除记录" aria-label="删除记录">${icon('close', 13)}</button>`
     : '';
+  const icoName = isSR ? 'spark' : j.state === 'done' ? 'image' : j.state === 'error' ? 'alert' : 'clock';
 
   return `
   <div class="dlitem ${j.state}" ${j.state === 'done' && viewUrl ? `title="点击查看大图" data-open="${escAttr(viewUrl)}"` : ''}>
-    <div class="dlitem-ico">${isSR ? '✨' : j.state === 'done' ? '🖼️' : j.state === 'error' ? '⚠️' : '⏳'}</div>
+    <div class="dlitem-ico">${icon(icoName, 17)}</div>
     <div class="dlitem-body">
       <div class="dlitem-name" title="${escAttr(name)}">${escAttr(name)}</div>
       ${j.state === 'running' ? `
@@ -253,7 +247,7 @@ function renderPanel() {
 
   const running = allJobs.filter(j => j.state === 'running').length;
   const badge = fabEl.querySelector('.dlpanel-badge');
-  badge.textContent = running;
+  badge.textContent = String(running);
   badge.style.display = running ? 'grid' : 'none';
   const hint = panelEl.querySelector('#dlpanel-hint');
   hint.textContent = running ? `${running} 个进行中` : (allJobs.length ? `共 ${allJobs.length} 条` : '');
@@ -344,7 +338,7 @@ window.__dlRetry = async jobId => {
     const r = await retryJob(jobId);
     if (r && r.ok && r.jobId) {
       await refreshJobsFromServer();
-      toast('已重新加入队列 ↻');
+      toast('已重新加入队列');
     }
   } catch (e) {
     toast(`重试失败：${e.message}`, true);
@@ -369,7 +363,7 @@ window.__dlSR = jobId => {
         engine,
         mod,
       });
-      toast('已加入超分队列 ✨');
+      toast('已加入超分队列');
     } else {
       toast(r.error || '超分任务创建失败', true);
     }
