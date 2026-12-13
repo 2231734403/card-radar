@@ -1,16 +1,15 @@
 // 统一下载与超分管理面板（左下角可拖动渐变 FAB）
 // 严守 T9：面板展开使用 display:flex + 列表 flex:1; min-height:0 保证平滑滚动
 import {
-  downloadProgress,
   downloadJobs,
   removeJob,
   clearFinishedJobs,
   superresImage,
   retryJob,
-} from './api.js?v=2.1.1';
-import { getSettings } from './userSettings.js?v=2.1.1';
-import { toast } from './ui.js?v=2.1.1';
-import { icon } from './icons.js?v=2.1.1';
+} from './api.js?v=2.2.0';
+import { getSettings } from './userSettings.js?v=2.2.0';
+import { toast } from './ui.js?v=2.2.0';
+import { icon } from './icons.js?v=2.2.0';
 
 const FAB_POS_KEY = 'dlfab_pos';
 
@@ -259,22 +258,30 @@ function renderPanel() {
   });
 }
 
+let _tickBusy = false;
+
 async function tick() {
-  const running = [...state.jobs.entries()].filter(([, j]) => j.state === 'running');
-  for (const [id, j] of running) {
-    try {
-      const s = await downloadProgress(id);
-      state.jobs.set(id, { ...j, ...s, jobId: id });
-      if (s.state === 'done') {
+  if (_tickBusy) return;
+  _tickBusy = true;
+  try {
+    // 合并轮询：每帧仅发 1 次列表请求即可同步全部进行中任务，避免 N 并发轮询风暴
+    const { jobs } = await downloadJobs();
+    for (const s of jobs || []) {
+      const prev = state.jobs.get(s.jobId);
+      const wasRunning = prev && prev.state === 'running';
+      state.jobs.set(s.jobId, { ...(prev || {}), ...s, jobId: s.jobId });
+      if (wasRunning && s.state === 'done') {
         window.dispatchEvent(new CustomEvent('dl:done', {
           detail: { mod: s.mod, cardId: s.card, kind: s.kind, type: s.type, tier: s.tier, filename: s.filename },
         }));
-      } else if (s.state === 'error') {
+      } else if (wasRunning && s.state === 'error') {
         window.dispatchEvent(new CustomEvent('dl:error', {
           detail: { mod: s.mod, cardId: s.card, kind: s.kind, error: s.error },
         }));
       }
-    } catch { /* 单任务查询失败忽略 */ }
+    }
+  } catch { /* 网络瞬时抖动忽略，下一帧自动重试 */ } finally {
+    _tickBusy = false;
   }
   renderPanel();
   if (![...state.jobs.values()].some(j => j.state === 'running') && state.polling) {

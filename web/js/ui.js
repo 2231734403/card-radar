@@ -4,9 +4,9 @@ import {
   BANDORI_ATTR_COLORS, BANDORI_ATTR_NAMES,
   ONOTES_ATTR_COLORS, ONOTES_ATTR_NAMES, ONOTES_RARITY_ICON,
   getModule, cardUniqueKey,
-} from './modules/registry.js?v=2.1.1';
-import { getSettings, setSetting, isFavorite, toggleFavorite } from './userSettings.js?v=2.1.1';
-import { icon } from './icons.js?v=2.1.1';
+} from './modules/registry.js?v=2.2.0';
+import { getSettings, setSetting, isFavorite, toggleFavorite } from './userSettings.js?v=2.2.0';
+import { icon } from './icons.js?v=2.2.0';
 
 export {
   ATTR_COLORS, ATTR_NAMES,
@@ -249,6 +249,13 @@ export function closeTopModal() {
 }
 
 /** 统一网格卡片渲染（严守 T17：thumb-wrap > img.card-img 使用 absolute inset:0 锁死 1:1 比例） */
+export function displayCardPrefix(card) {
+  const p = String(card?.prefix || '').trim();
+  if (p) return p;
+  if (card?.cardType === 'special' || card?.cardType === 'campaign') return '特殊活动卡面';
+  return `卡面 #${card?.id ?? ''}`;
+}
+
 export function cardCellHtml(c, modKey = 'pjsk', opts = {}) {
   const mod = getModule(modKey);
   const apiMod = mod.apiMod;
@@ -290,10 +297,12 @@ export function cardCellHtml(c, modKey = 'pjsk', opts = {}) {
     ? `data-batch-key="${esc(key)}" data-card-id="${c.id}" data-mod="${esc(apiMod)}" data-kind="${esc(mod.defaultArtKind(c))}"`
     : `onclick="location.hash='${hash}'"`;
 
+  const titleText = displayCardPrefix(c);
+
   return `
   <article class="card-cell ${batchMode ? 'batch-item' : ''} ${selected ? 'selected' : ''}" ${clickAttr}>
     <div class="thumb-wrap">
-      <img class="card-img" src="${thumb}" loading="lazy" alt="${esc(c.prefix)}"
+      <img class="card-img" src="${thumb}" loading="lazy" alt="${esc(titleText)}"
            onerror="if(!this.dataset.fb){this.dataset.fb=1;this.src='${fallback}'}else{this.onerror=null;this.style.display='none';this.parentElement.classList.add('no-thumb')}">
       ${badge}
       ${spoilerTag(c.spoiler)}
@@ -303,7 +312,7 @@ export function cardCellHtml(c, modKey = 'pjsk', opts = {}) {
       ${checkHtml}
     </div>
     <div class="meta">
-      <div class="prefix" title="${esc(c.prefix)}">${esc(c.prefix)}</div>
+      <div class="prefix" title="${esc(titleText)}">${esc(titleText)}</div>
       <div class="sub">
         <span>${esc(c.characterName || '暂无')}</span>
         <span class="tnum">#${c.id}</span>
@@ -322,7 +331,9 @@ export function cardRowHtml(c, modKey = 'pjsk', opts = {}) {
   const fav = isFavorite(apiMod, c.id, kindForFav);
   const batchMode = Boolean(opts.batchMode);
   const selected = Boolean(opts.selectedSet && opts.selectedSet.has(key));
-  const thumb = mod.thumbUrl(c, onotes ? kindForFav : 'normal');
+  const thumb = mod.thumbUrl(c);
+  const fallback = mod.fallbackThumbUrl(c);
+  const titleText = displayCardPrefix(c);
   const hash = mod.detailHash(c);
   const clickAttr = batchMode
     ? `data-batch-key="${esc(key)}" data-card-id="${c.id}" data-mod="${esc(apiMod)}" data-kind="${esc(mod.defaultArtKind(c))}"`
@@ -331,13 +342,13 @@ export function cardRowHtml(c, modKey = 'pjsk', opts = {}) {
   return `
   <article class="card-cell ${batchMode ? 'batch-item' : ''} ${selected ? 'selected' : ''}" ${clickAttr}>
     <div class="thumb-wrap">
-      <img class="card-img" src="${thumb}" loading="lazy" alt="${esc(c.prefix)}"
-           onerror="this.style.display='none';this.parentElement.classList.add('no-thumb')">
+      <img class="card-img" src="${thumb}" loading="lazy" alt="${esc(titleText)}"
+           onerror="if(!this.dataset.fb){this.dataset.fb=1;this.src='${fallback}'}else{this.onerror=null;this.style.display='none';this.parentElement.classList.add('no-thumb')}">
       ${batchMode ? `<span class="cell-check ${selected ? 'checked' : ''}">${selected ? icon('check', 14) : ''}</span>` : ''}
     </div>
     <div class="meta">
       <div class="prefix">
-        ${attrDot(c.attr, mod.attrColors, mod.attrNames)}${esc(c.prefix)}
+        ${attrDot(c.attr, mod.attrColors, mod.attrNames)}${esc(titleText)}
         ${c.spoiler ? '<span class="status-cell spoiler" style="margin-left:8px">剧透</span>' : ''}
       </div>
       <div class="sub">

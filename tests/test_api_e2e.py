@@ -112,10 +112,15 @@ class TestApiE2E(unittest.TestCase):
         self.assertEqual(h["version"], SERVER_VERSION)
         self.assertEqual(h["totalCards"], 4)
 
-        code1, hdrs1, _ = self._req("GET", "/api/v2/modules/pjsk/index")
+        code1, hdrs1, body1 = self._req("GET", "/api/v2/modules/pjsk/index")
         self.assertEqual(code1, 200)
         etag = hdrs1.get("ETag")
         self.assertTrue(etag)
+        # PJSK #1 预置了缩略图 -> hasThumb 必为 True；Bandori #5 未预置缩略图 -> hasThumb 必为 False
+        self.assertTrue(json.loads(body1)["cards"][0]["hasThumb"])
+        code_bd, _, body_bd = self._req("GET", "/api/v2/modules/bandori/index")
+        self.assertEqual(code_bd, 200)
+        self.assertFalse(json.loads(body_bd)["cards"][0]["hasThumb"])
         code2, _, _ = self._req("GET", "/api/v2/modules/pjsk/index", headers={"If-None-Match": etag})
         self.assertEqual(code2, 304)
 
@@ -171,6 +176,45 @@ class TestApiE2E(unittest.TestCase):
     def test_path_traversal_blocked(self):
         code, _, _ = self._req("GET", "/../../VERSION")
         self.assertEqual(code, 404)
+
+    def test_security_blocks_dns_rebinding_and_csrf(self):
+        # 1. DNS Rebinding：非法 Host 头直接 403
+        c_host, _, _ = self._req("GET", "/api/v2/health", headers={"Host": "evil.example.com:8819"})
+        self.assertEqual(c_host, 403)
+
+        # 2. 跨站 CSRF：写操作携带跨站 Origin / Origin: null / Sec-Fetch-Site: cross-site 均拦截
+        c_csrf1, _, _ = self._req("POST", "/api/v2/jobs/clear", headers={"Origin": "https://evil.example"})
+        self.assertEqual(c_csrf1, 403)
+        c_csrf2, _, _ = self._req("DELETE", "/api/v2/cache?mod=pjsk", headers={"Origin": "null"})
+        self.assertEqual(c_csrf2, 403)
+        c_csrf3, _, _ = self._req("POST", "/api/v2/jobs/clear", headers={"Sec-Fetch-Site": "cross-site"})
+        self.assertEqual(c_csrf3, 403)
+
+        # 3. 合法本机同源写操作放行
+        c_ok, _, _ = self._req(
+            "POST",
+            "/api/v2/jobs/clear",
+            headers={"Origin": f"http://127.0.0.1:{self.port}", "Sec-Fetch-Site": "same-origin"},
+        )
+        self.assertEqual(c_ok, 200)
+
+    def test_sync_status_and_validation(self):
+        c_all, _, raw = self._req("GET", "/api/v2/sync/status")
+        self.assertEqual(c_all, 200)
+        st = json.loads(raw)
+        self.assertEqual(set(st["modules"].keys()), {"pjsk", "bandori", "shinycolors", "onotes"})
+        self.assertFalse(st["anyRunning"])
+
+        # 别名 sc 自动解析为 shinycolors
+        c_sc, _, raw_sc = self._req("GET", "/api/v2/sync/status?mod=sc")
+        self.assertEqual(c_sc, 200)
+        self.assertEqual(json.loads(raw_sc)["mod"], "shinycolors")
+
+        # 缺 mod / 未知 mod 正确报错
+        c_bad, _, _ = self._req("POST", "/api/v2/sync/run", body={})
+        self.assertEqual(c_bad, 400)
+        c_unk, _, _ = self._req("POST", "/api/v2/sync/run", body={"mod": "unknown_game"})
+        self.assertEqual(c_unk, 404)
 
 
 if __name__ == "__main__":

@@ -24,6 +24,7 @@ from scraper.common.resilience import (  # noqa: E402
     CircuitBreaker,
     RetryQueue,
     load_state,
+    parse_scraper_cli,
     save_state,
     try_offline_fallback,
 )
@@ -78,7 +79,8 @@ def build_index(cards, chars, bands=None):
         rel = v.get("releasedAt") or []
         release_jp = int(rel[0]) if len(rel) > 0 and rel[0] else 0
         release_cn = int(rel[3]) if len(rel) > 3 and rel[3] else 0
-        release_at = release_cn or release_jp
+        # 首发时间优先日服，国服独占（日服无时间）时回退国服，避免晚一年的国服实装把老卡顶到新卡前面
+        release_at = release_jp or release_cn
         char = chars.get(str(v.get("characterId"))) or {}
         char_names = char.get("characterName") or []
         char_name = (char_names[3] or char_names[0] or "") if len(char_names) >= 4 else (char_names[0] if char_names else "")
@@ -150,7 +152,7 @@ def fetch_details(index, limit=400):
     return ok, skip404
 
 
-def scrape_thumbs(index, state, retry_q, limit=None):
+def scrape_thumbs(index, state, retry_q, limit=None, retry_network=False):
     os.makedirs(THUMB_DIR, exist_ok=True)
     trained_missing = set(state.get("trained_missing", []))
     current_ms = now_ms()
@@ -164,12 +166,12 @@ def scrape_thumbs(index, state, retry_q, limit=None):
             continue
         normal_path = os.path.join(THUMB_DIR, f"{cid}_normal.webp")
         if not (os.path.isfile(normal_path) and os.path.getsize(normal_path) > 0):
-            if retry_q.is_due(f"{cid}:normal", current_ms):
+            if retry_q.is_due(f"{cid}:normal", current_ms, ignore_network_backoff=retry_network):
                 jobs.append((cid, "normal", normal_path, res))
         if card["trainable"] and cid not in trained_missing:
             trained_path = os.path.join(THUMB_DIR, f"{cid}_trained.webp")
             if not (os.path.isfile(trained_path) and os.path.getsize(trained_path) > 0):
-                if retry_q.is_due(f"{cid}:trained", current_ms):
+                if retry_q.is_due(f"{cid}:trained", current_ms, ignore_network_backoff=retry_network):
                     jobs.append((cid, "trained", trained_path, res))
 
     if limit:
@@ -251,7 +253,7 @@ def scrape_thumbs(index, state, retry_q, limit=None):
 
 
 def main():
-    limit = int(sys.argv[1]) if len(sys.argv) > 1 and sys.argv[1].isdigit() else None
+    limit, retry_network = parse_scraper_cli(sys.argv[1:])
     os.makedirs(DB_DIR, exist_ok=True)
     os.makedirs(THUMB_DIR, exist_ok=True)
 
@@ -301,7 +303,9 @@ def main():
         logger.warning("技能数据拉取失败（保留旧文件）：%s", exc)
 
     fetch_details(index, limit=400)
-    ok, skipped, failed, missing = scrape_thumbs(index, state, retry_q, limit=limit)
+    ok, skipped, failed, missing = scrape_thumbs(
+        index, state, retry_q, limit=limit, retry_network=retry_network
+    )
     retry_q.save()
 
     state["runs"] = int(state.get("runs") or 0) + 1
@@ -314,7 +318,7 @@ def main():
         "trained_missing": missing,
         "retry_pending": retry_q.count(),
     }
-    save_state(state)
+    save_state(STATE_PATH, state)
 
     logger.info(
         "=== 邦多利抓取结束：新下载 %d，跳过 %d，失败 %d，缺图 %d，耗时 %.1fs ===",

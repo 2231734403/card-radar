@@ -1,5 +1,5 @@
 // API 层：统一对接 Card Radar v2 REST API（清晰解耦，零硬编码路径拼接）
-import { getModule } from './modules/registry.js?v=2.1.1';
+import { getModule } from './modules/registry.js?v=2.2.0';
 
 async function jsonReq(url, opts = {}) {
   const r = await fetch(url, opts);
@@ -137,6 +137,20 @@ export function saveUserProfile(payload) {
 // ---- 数据源可达性探活 ----
 export function probeSources(force = false) {
   return jsonReq(`/api/v2/sources/probe${force ? '?force=1' : ''}`);
+}
+
+// ---- Web 端手动增量同步（单模块互斥） ----
+export function fetchSyncStatus(mod = '') {
+  const qs = mod ? `?mod=${encodeURIComponent(mod)}` : '';
+  return jsonReq(`/api/v2/sync/status${qs}`);
+}
+
+export function triggerSync(mod, retryNetwork = true) {
+  return jsonReq('/api/v2/sync/run', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ mod, retryNetwork: Boolean(retryNetwork) }),
+  });
 }
 
 // 兼容别名

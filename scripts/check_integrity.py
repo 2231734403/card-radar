@@ -7,6 +7,7 @@ Card Radar 工程完整性与质量护栏检查脚本（本地开发与 GitHub A
   4. 校验所有 .cmd / .vbs 文件均为纯 ASCII（防 Windows cmd GBK 乱码）
   5. 校验 run_server_hidden.vbs 绝不回调 run_server.cmd（防 T18 无限递归）
   6. 扫描跟踪源码目录，拦截硬编码本机路径 / 用户名泄露
+  7. 校验各 .cmd 的输出重定向目标互不重复（防 T26 共享日志并发静默互斥）
 """
 import os
 import py_compile
@@ -23,6 +24,7 @@ LEAK_PATTERNS = (
     re.compile(r"C:\\Users\\[^\\\s\"']+", re.IGNORECASE),
 )
 VER_QS_RE = re.compile(r"\?v=(\d+\.\d+\.\d+(?:[-+][A-Za-z0-9._-]+)?)")
+REDIRECT_RE = re.compile(r">>?\s*(\"[^\"]+\"|[^\s&|<>]+)")
 
 
 def check_py_compile(errors):
@@ -114,6 +116,31 @@ def check_windows_scripts(errors):
     print("[OK] Windows .cmd/.vbs pure-ASCII & anti-recursion check passed")
 
 
+def check_cmd_redirect_targets(errors):
+    """T26：各 .cmd 的输出重定向目标必须互不重复。
+    多个 cmd 同时向一个文件 >> 时，后来者会因文件被占用而根本不执行命令，
+    且 errorlevel 仍为 0——任务显示成功、爬虫却一行日志都没有。
+    开机补跑（StartWhenAvailable）时四个爬虫会在同一秒触发，正是这种场景。"""
+    scripts_dir = os.path.join(ROOT, "scripts")
+    owners = {}
+    for fn in sorted(os.listdir(scripts_dir)):
+        if not fn.endswith(".cmd"):
+            continue
+        with open(os.path.join(scripts_dir, fn), encoding="ascii", errors="ignore") as f:
+            for line in f:
+                stripped = line.strip().lower()
+                if stripped.startswith("rem") or stripped.startswith("::"):
+                    continue
+                for raw in REDIRECT_RE.findall(line):
+                    target = raw.strip('"').lower()
+                    if target != "nul":
+                        owners.setdefault(target, set()).add(fn)
+    for target, files in sorted(owners.items()):
+        if len(files) > 1:
+            errors.append(f"[T26] 多个脚本重定向到同一文件 {target}：{'、'.join(sorted(files))}（并发时静默互斥）")
+    print(f"[OK] cmd redirect targets unique ({len(owners)} log files, one owner each)")
+
+
 def check_privacy_leaks(errors):
     self_path = os.path.abspath(__file__)
     for d in SCAN_DIRS:
@@ -147,6 +174,7 @@ def main():
     check_version_consistency(errors)
     check_router_and_modules(errors)
     check_windows_scripts(errors)
+    check_cmd_redirect_targets(errors)
     check_privacy_leaks(errors)
     if errors:
         print("\nINTEGRITY CHECK FAILED:")

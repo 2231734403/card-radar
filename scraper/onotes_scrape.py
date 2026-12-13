@@ -37,6 +37,7 @@ from scraper.common.resilience import (  # noqa: E402
     CircuitBreaker,
     RetryQueue,
     load_state,
+    parse_scraper_cli,
     save_state,
     try_offline_fallback,
 )
@@ -77,7 +78,7 @@ def build_index():
     return cards, chars, dv or fm2.get("data_version", "")
 
 
-def scrape_thumbs(cards, retry_q, limit=0):
+def scrape_thumbs(cards, retry_q, limit=0, retry_network=False):
     os.makedirs(THUMB_DIR, exist_ok=True)
     counts = {"downloaded": 0, "skipped": 0, "failed": 0}
     current_ms = now_ms()
@@ -90,7 +91,7 @@ def scrape_thumbs(cards, retry_q, limit=0):
         if os.path.isfile(path) and os.path.getsize(path) > 0:
             counts["skipped"] += 1
             continue
-        if not retry_q.is_due(f"{c['cardKind']}:{c['id']}:thumb", current_ms):
+        if not retry_q.is_due(f"{c['cardKind']}:{c['id']}:thumb", current_ms, ignore_network_backoff=retry_network):
             counts["skipped"] += 1
             continue
         todo.append((c, path))
@@ -221,7 +222,8 @@ def enrich_support_meta(cards):
 
 
 def main():
-    limit = int(sys.argv[1]) if len(sys.argv) > 1 and sys.argv[1].isdigit() else 0
+    parsed_limit, retry_network = parse_scraper_cli(sys.argv[1:])
+    limit = parsed_limit or 0
     os.makedirs(DB_DIR, exist_ok=True)
     os.makedirs(THUMB_DIR, exist_ok=True)
 
@@ -248,7 +250,7 @@ def main():
     log.info("索引：角色卡+支援卡 %d 张，角色 %d 人（data_version=%s）", len(cards), len(chars), data_version[:40])
 
     meta_counts = enrich_support_meta(cards)
-    thumb_counts = scrape_thumbs(cards, retry_q, limit=limit)
+    thumb_counts = scrape_thumbs(cards, retry_q, limit=limit, retry_network=retry_network)
     detail_counts = fetch_details(cards, retry_q, limit=0)
     retry_q.save()
 
@@ -278,7 +280,7 @@ def main():
     state["last_run"] = started_iso
     state["last_result"] = "ok" if ok else "partial"
     state["counts"] = counts
-    save_state(state)
+    save_state(STATE_PATH, state)
     log.info("=== 抓取结束：%s ===", counts)
     return 0 if ok else 2
 

@@ -6,12 +6,12 @@
   - 下载并发线程池（max_workers=3）与 AI 超分 GPU 串行锁分离，批量超分稳如磐石
   - 标准库 zipfile 导出收藏/勾选卡面压缩包（按乐队/稀有度/平铺分目录，零第三方依赖）
 """
-import io
 import json
 import logging
 import os
 import random
 import shutil
+import tempfile
 import threading
 import time
 import zipfile
@@ -130,7 +130,7 @@ class JobManager:
             self._persist_locked()
             return len(to_del)
 
-    def enqueue_download(self, mod_key, card_id, kind=None):
+    def enqueue_download(self, mod_key, card_id, kind=None, _persist=True):
         mod = self.registry.require(mod_key)
         cid = int(card_id)
         norm_kind = mod.normalize_kind(kind)
@@ -173,12 +173,13 @@ class JobManager:
                 "createdAt": int(time.time() * 1000),
             }
             self._prune_locked()
-            self._persist_locked()
+            if _persist:
+                self._persist_locked()
 
         self._pool.submit(self._run_download, job_id, mod, cid, norm_kind)
         return {"ok": True, "jobId": job_id, "reused": False}
 
-    def enqueue_superres(self, mod_key, card_id, kind=None, tier="4k", engine="ai"):
+    def enqueue_superres(self, mod_key, card_id, kind=None, tier="4k", engine="ai", _persist=True):
         mod = self.registry.require(mod_key)
         cid = int(card_id)
         norm_kind = mod.normalize_kind(kind)
@@ -233,7 +234,8 @@ class JobManager:
                 "createdAt": int(time.time() * 1000),
             }
             self._prune_locked()
-            self._persist_locked()
+            if _persist:
+                self._persist_locked()
 
         self._pool.submit(self._run_superres, job_id, mod, cid, norm_kind, tier, engine)
         return {"ok": True, "jobId": job_id, "reused": False}
@@ -248,18 +250,25 @@ class JobManager:
 
         created = []
         errors = []
-        for idx, item in enumerate(items):
-            try:
-                mod_key = item.get("mod") or "pjsk"
-                cid = int(item.get("cardId") if "cardId" in item else item.get("id"))
-                kind = item.get("kind")
-                if action == "download":
-                    res = self.enqueue_download(mod_key, cid, kind)
-                else:
-                    res = self.enqueue_superres(mod_key, cid, kind, tier=tier, engine=engine)
-                created.append({"index": idx, "jobId": res["jobId"], "reused": res.get("reused", False)})
-            except Exception as exc:  # noqa: BLE001
-                errors.append({"index": idx, "error": str(exc)})
+        has_new = False
+        # 批量入队在锁内合并写盘：最多仅触发 1 次 jobs.json 原子落盘
+        with self._lock:
+            for idx, item in enumerate(items):
+                try:
+                    mod_key = item.get("mod") or "pjsk"
+                    cid = int(item.get("cardId") if "cardId" in item else item.get("id"))
+                    kind = item.get("kind")
+                    if action == "download":
+                        res = self.enqueue_download(mod_key, cid, kind, _persist=False)
+                    else:
+                        res = self.enqueue_superres(mod_key, cid, kind, tier=tier, engine=engine, _persist=False)
+                    if not res.get("reused"):
+                        has_new = True
+                    created.append({"index": idx, "jobId": res["jobId"], "reused": res.get("reused", False)})
+                except Exception as exc:  # noqa: BLE001
+                    errors.append({"index": idx, "error": str(exc)})
+            if has_new:
+                self._persist_locked()
         return {"ok": True, "created": created, "errors": errors, "count": len(created)}
 
     def retry_job(self, job_id):
@@ -408,72 +417,95 @@ class JobManager:
         except Exception as exc:  # noqa: BLE001
             self._set_job_fields(job_id, persist=True, state="error", error=str(exc))
 
-    # ---- ZIP 收藏包打包导出（纯标准库 zipfile） ----
-    def build_zip_archive(self, items, group_by="unit", fetch_missing=True):
-        """把选中的卡面（支持原图或指定超分档位）打包为内存 ZIP 字节流。
-        group_by: 'unit'（按模块/乐队分目录）| 'rarity'（按模块/稀有度）| 'flat'（平铺）。"""
+    # ---- ZIP 收藏包打包导出（纯标准库 zipfile + 磁盘临时文件流式输出，避免大内存峰值） ----
+    def build_zip_archive_to_file(self, items, group_by="unit", fetch_missing=True):
+        """把选中的卡面（支持原图或指定超分档位）流式写入临时 ZIP 文件，返回 (tmp_path, added, skipped_count)。
+        调用方负责在发送完毕后删除 tmp_path。"""
         if not isinstance(items, list) or not items:
             raise ValueError("导出列表不能为空")
         if len(items) > 60:
             raise ValueError("单次 ZIP 导出最多 60 张卡面")
 
-        buf = io.BytesIO()
+        fd, tmp_path = tempfile.mkstemp(prefix="card_radar_pack_", suffix=".zip")
+        os.close(fd)
         added = 0
         skipped = []
         used_names = set()
 
-        with zipfile.ZipFile(buf, mode="w", compression=zipfile.ZIP_STORED) as zf:
-            for item in items:
-                try:
-                    mod = self.registry.require(item.get("mod") or "pjsk")
-                    cid = int(item.get("cardId") if "cardId" in item else item.get("id"))
-                    kind = mod.normalize_kind(item.get("kind"))
-                    tier = (item.get("tier") or "").lower()
-                    if tier not in ("", "2k", "4k"):
-                        tier = ""
+        try:
+            with zipfile.ZipFile(tmp_path, mode="w", compression=zipfile.ZIP_STORED) as zf:
+                for item in items:
+                    try:
+                        mod = self.registry.require(item.get("mod") or "pjsk")
+                        cid = int(item.get("cardId") if "cardId" in item else item.get("id"))
+                        kind = mod.normalize_kind(item.get("kind"))
+                        tier = (item.get("tier") or "").lower()
+                        if tier not in ("", "2k", "4k"):
+                            tier = ""
 
-                    card = mod.find_card(cid, kind=kind)
-                    if not card:
-                        skipped.append({"mod": mod.id, "id": cid, "reason": "找不到卡面"})
-                        continue
-
-                    path = mod.find_existing_original(cid, kind, tier=tier or None)
-                    if not path and not tier and fetch_missing:
-                        path, err = mod.resolve_original(cid, kind)
-                        if not path:
-                            skipped.append({"mod": mod.id, "id": cid, "reason": err or "抓取失败"})
+                        card = mod.find_card(cid, kind=kind)
+                        if not card:
+                            skipped.append({"mod": mod.id, "id": cid, "reason": "找不到卡面"})
                             continue
-                    if not path:
-                        skipped.append({"mod": mod.id, "id": cid, "reason": "未缓存"})
-                        continue
 
-                    fname = mod.download_filename(card, kind, tier=tier or None)
-                    if group_by == "unit":
-                        folder = f"{sanitize_name(mod.name, 24)}/{sanitize_name(card.get('unitName') or '未分组', 32)}"
-                        arcname = f"{folder}/{fname}"
-                    elif group_by == "rarity":
-                        r_label = str(card.get("rarity") or "未知")
-                        folder = f"{sanitize_name(mod.name, 24)}/{sanitize_name(r_label, 16)}"
-                        arcname = f"{folder}/{fname}"
-                    else:
-                        arcname = fname
+                        path = mod.find_existing_original(cid, kind, tier=tier or None)
+                        if not path and not tier and fetch_missing:
+                            path, err = mod.resolve_original(cid, kind)
+                            if not path:
+                                skipped.append({"mod": mod.id, "id": cid, "reason": err or "抓取失败"})
+                                continue
+                        if not path:
+                            skipped.append({"mod": mod.id, "id": cid, "reason": "未缓存"})
+                            continue
 
-                    if arcname in used_names:
-                        base, ext = os.path.splitext(arcname)
-                        arcname = f"{base}_{cid}{ext}"
-                    used_names.add(arcname)
-                    zf.write(path, arcname=arcname)
-                    added += 1
-                except Exception as exc:  # noqa: BLE001
-                    skipped.append({"item": item, "reason": str(exc)})
+                        fname = mod.download_filename(card, kind, tier=tier or None)
+                        if group_by == "unit":
+                            folder = f"{sanitize_name(mod.name, 24)}/{sanitize_name(card.get('unitName') or '未分组', 32)}"
+                            arcname = f"{folder}/{fname}"
+                        elif group_by == "rarity":
+                            r_label = str(card.get("rarity") or "未知")
+                            folder = f"{sanitize_name(mod.name, 24)}/{sanitize_name(r_label, 16)}"
+                            arcname = f"{folder}/{fname}"
+                        else:
+                            arcname = fname
 
-            if skipped:
-                manifest = {"exported": added, "skipped": skipped}
-                zf.writestr("export_report.json", json.dumps(manifest, ensure_ascii=False, indent=2))
+                        if arcname in used_names:
+                            base, ext = os.path.splitext(arcname)
+                            arcname = f"{base}_{cid}{ext}"
+                        used_names.add(arcname)
+                        zf.write(path, arcname=arcname)
+                        added += 1
+                    except Exception as exc:  # noqa: BLE001
+                        skipped.append({"item": item, "reason": str(exc)})
 
-        if added == 0:
-            raise RuntimeError("没有可导出的卡面图片（请确认网络连接或先下载原图）")
-        return buf.getvalue(), added, len(skipped)
+                if skipped:
+                    manifest = {"exported": added, "skipped": skipped}
+                    zf.writestr("export_report.json", json.dumps(manifest, ensure_ascii=False, indent=2))
+
+            if added == 0:
+                raise RuntimeError("没有可导出的卡面图片（请确认网络连接或先下载原图）")
+            return tmp_path, added, len(skipped)
+        except Exception:
+            if os.path.exists(tmp_path):
+                try:
+                    os.remove(tmp_path)
+                except OSError:
+                    pass
+            raise
+
+    def build_zip_archive(self, items, group_by="unit", fetch_missing=True):
+        """兼容接口：返回 (bytes, added, skipped_count)，底层复用临时文件流式打包。"""
+        tmp_path, added, skipped_count = self.build_zip_archive_to_file(
+            items, group_by=group_by, fetch_missing=fetch_missing
+        )
+        try:
+            with open(tmp_path, "rb") as f:
+                return f.read(), added, skipped_count
+        finally:
+            try:
+                os.remove(tmp_path)
+            except OSError:
+                pass
 
     def shutdown(self, wait=False):
         self._pool.shutdown(wait=wait)

@@ -103,6 +103,30 @@ class TestJobsAndUpscaler(unittest.TestCase):
         finally:
             jm.shutdown()
 
+    def test_batch_enqueue_coalesces_disk_persist(self):
+        from unittest import mock  # noqa: PLC0415
+
+        persist = os.path.join(self.tmp.name, "jobs_batch.json")
+        jm = JobManager(self.reg, persist_path=persist)
+        try:
+            with mock.patch.object(jm._pool, "submit"), mock.patch.object(
+                jm, "_persist_locked", wraps=jm._persist_locked
+            ) as spy:
+                res = jm.enqueue_batch(
+                    "download",
+                    [
+                        {"mod": "pjsk", "cardId": 1, "kind": "normal"},
+                        {"mod": "pjsk", "cardId": 2, "kind": "normal"},
+                        {"mod": "pjsk", "cardId": 3, "kind": "normal"},
+                        {"mod": "pjsk", "cardId": 4, "kind": "normal"},
+                        {"mod": "pjsk", "cardId": 5, "kind": "normal"},
+                    ],
+                )
+            self.assertEqual(res["count"], 5)
+            self.assertEqual(spy.call_count, 1)  # 5 个批量任务仅合并落盘 1 次
+        finally:
+            jm.shutdown()
+
 
 if __name__ == "__main__":
     unittest.main()

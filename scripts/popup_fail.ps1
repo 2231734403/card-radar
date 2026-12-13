@@ -26,8 +26,9 @@ try {
 } catch { $tail = '（日志读取失败）' }
 
 $msg = "卡牌雷达（$Module）：本次自动抓取未完全成功！`r`n`r`n" +
-       "请检查网络连接后，可手动运行 $RetryCmd 重试。`r`n" +
-       "已有卡面不会被重复下载，失败项已进入指数退避重试队列。`r`n`r`n" +
+       "请检查网络连接后，可在网页「设置 → 数据源同步」点击立即同步，`r`n" +
+       "或手动运行 $RetryCmd --retry-network 立即重试网络失败项。`r`n" +
+       "已有卡面不会被重复下载，404 未上架项仍自动保持退避冷却。`r`n`r`n" +
        "--- 最近日志（$LogFile）---`r`n$tail"
 
 # 0x40000 TOPMOST | 0x10000 SETFOREGROUND | 0x30 ICONWARNING

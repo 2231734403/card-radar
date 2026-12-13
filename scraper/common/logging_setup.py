@@ -2,6 +2,7 @@
 """爬虫统一日志配置与 Windows 峰值物理内存观测。"""
 import ctypes
 import logging
+from logging.handlers import RotatingFileHandler
 import os
 import sys
 from ctypes import wintypes
@@ -9,14 +10,19 @@ from ctypes import wintypes
 from scraper.common.paths import LOG_DIR
 
 
-def setup_logger(name, log_filename):
+def setup_logger(name, log_filename, max_bytes=5 * 1024 * 1024, backup_count=3):
     os.makedirs(LOG_DIR, exist_ok=True)
     logger = logging.getLogger(name)
     logger.setLevel(logging.INFO)
     if logger.handlers:
         return logger
     fmt = logging.Formatter("%(asctime)s [%(levelname)s] %(message)s")
-    fh = logging.FileHandler(os.path.join(LOG_DIR, log_filename), encoding="utf-8")
+    fh = RotatingFileHandler(
+        os.path.join(LOG_DIR, log_filename),
+        maxBytes=max_bytes,
+        backupCount=backup_count,
+        encoding="utf-8",
+    )
     fh.setFormatter(fmt)
     logger.addHandler(fh)
     sh = logging.StreamHandler(sys.stdout)

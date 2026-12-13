@@ -102,8 +102,19 @@ export const MODULES = [
       { v: '5', label: '5★' }, { v: '4', label: '4★' }, { v: '3', label: '3★' },
       { v: '2', label: '2★' }, { v: '1', label: '1★' },
     ],
-    kindLabel: '',
-    kindChips: [],
+    kindLabel: '卡面来源',
+    kindChips: [
+      { v: 'main', label: '本体卡面' },
+      { v: 'cn_exclusive', label: '国服独占' },
+      { v: 'special', label: '特殊 / 活动' },
+    ],
+    isMainSeries: c => Number(c.id) < 3000,
+    cardGroup: c => {
+      const id = Number(c.id);
+      if (id < 3000) return 'main';
+      if (id >= 10000 && id < 90000) return 'cn_exclusive';
+      return 'special';
+    },
     compositeKey: false,
     emptyCmd: 'scripts\\run_bandori_scrape.cmd',
     latestSort: 'release_desc',

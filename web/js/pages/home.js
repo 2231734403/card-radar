@@ -1,11 +1,11 @@
 // 四游戏统一首页画廊渲染器
 // 含几何雷达星弧策展舞台、最新 3 卡交互扇形卡叠、本命组合直达条与 6 列高锐度画廊
-import { getModule, cardUniqueKey } from '../modules/registry.js?v=2.1.1';
-import { fetchModuleStatus, probeSources } from '../api.js?v=2.1.1';
-import { ensureModuleIndex, getModuleCards, getModuleUpdatedAt } from '../store.js?v=2.1.1';
-import { esc, cardCellHtml, fmtDate, skeletonGridHtml } from '../ui.js?v=2.1.1';
-import { getFavorites } from '../userSettings.js?v=2.1.1';
-import { icon } from '../icons.js?v=2.1.1';
+import { getModule, cardUniqueKey } from '../modules/registry.js?v=2.2.0';
+import { fetchModuleStatus, probeSources } from '../api.js?v=2.2.0';
+import { ensureModuleIndex, getModuleCards, getModuleUpdatedAt, sortLatestCards } from '../store.js?v=2.2.0';
+import { esc, cardCellHtml, fmtDate, skeletonGridHtml } from '../ui.js?v=2.2.0';
+import { getFavorites } from '../userSettings.js?v=2.2.0';
+import { icon } from '../icons.js?v=2.2.0';
 
 const RADAR_WATERMARK_SVG = `
 <svg class="home-stage-radar" viewBox="0 0 360 360" fill="none" aria-hidden="true">
@@ -58,14 +58,10 @@ export async function renderHome(app, modId = 'pjsk') {
       return;
     }
 
-    const latest = [...cards].sort((a, b) => {
-      if (mod.latestSort === 'release_desc') {
-        return (b.releaseAt || 0) - (a.releaseAt || 0) || b.id - a.id;
-      }
-      return b.id - a.id;
-    }).slice(0, 12);
+    const latest = sortLatestCards(cards, mod).slice(0, 12);
 
-    const maxId = Math.max(...cards.map(c => c.id));
+    const mainPool = mod.isMainSeries ? cards.filter(mod.isMainSeries) : cards;
+    const maxId = Math.max(...(mainPool.length ? mainPool : cards).map(c => c.id));
     const updated = status?.lastRun
       ? fmtDate(status.lastRun)
       : (getModuleUpdatedAt(mod.apiMod) ? fmtDate(getModuleUpdatedAt(mod.apiMod)) : '暂无');

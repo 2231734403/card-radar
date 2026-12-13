@@ -18,7 +18,13 @@ from scraper.common.onotes_md import (  # noqa: E402
     strip_front_matter,
 )
 from scraper.common.paths import atomic_write_json  # noqa: E402
-from scraper.common.resilience import CircuitBreaker, RetryQueue, try_offline_fallback  # noqa: E402
+from scraper.common.resilience import (  # noqa: E402
+    CircuitBreaker,
+    RetryQueue,
+    parse_scraper_cli,
+    try_offline_fallback,
+)
+from scraper import scrape as pjsk_scrape  # noqa: E402
 from scraper.scrape import apply_zh, build_index as build_pjsk_index  # noqa: E402
 from scraper.shinycolors_scrape import build_index as build_shiny_index  # noqa: E402
 from server.modules.pjsk import fmt_skill_description  # noqa: E402
@@ -48,7 +54,12 @@ class TestScraperParsers(unittest.TestCase):
             "skills.json": {"description": {"JP描": "中文描述"}},
             "costumes.json": {"name": {"JP服": "中文服装"}, "designer": {"JP设": "设计师A"}},
         }
-        apply_zh(meta, tr)
+        old_handlers = pjsk_scrape.logger.handlers[:]
+        pjsk_scrape.logger.handlers = []
+        try:
+            apply_zh(meta, tr)
+        finally:
+            pjsk_scrape.logger.handlers = old_handlers
         idx = build_pjsk_index(
             meta["cards.json"], meta["gameCharacters.json"],
             meta["gameCharacterUnits.json"], meta["moe_costume.json"],
@@ -181,6 +192,17 @@ class TestResilienceComponents(unittest.TestCase):
             self.assertEqual(q2.count(), 1)
             q2.record_success("1:normal")
             self.assertEqual(q2.count(), 0)
+
+            # --retry-network 仅跳过 network 退避，继续尊重 missing(404) 冷却
+            q2.record_failure("2:normal", "timeout", kind="network", current_ms=t0)
+            q2.record_failure("3:normal", "404", kind="missing", current_ms=t0)
+            self.assertFalse(q2.is_due("2:normal", t0 + 1000, ignore_network_backoff=False))
+            self.assertTrue(q2.is_due("2:normal", t0 + 1000, ignore_network_backoff=True))
+            self.assertFalse(q2.is_due("3:normal", t0 + 1000, ignore_network_backoff=True))
+
+            self.assertEqual(parse_scraper_cli(["50", "--retry-network"]), (50, True))
+            self.assertEqual(parse_scraper_cli(["--retry-network"]), (None, True))
+            self.assertEqual(parse_scraper_cli([]), (None, False))
 
     def test_offline_fallback(self):
         import logging  # noqa: PLC0415

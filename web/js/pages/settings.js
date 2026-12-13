@@ -1,16 +1,25 @@
-// 编辑式去套娃设置页：连体分段控件、无嵌套单选行、全模块缓存数据表与四源站连通状态表
-import { MODULES } from '../modules/registry.js?v=2.1.1';
-import { esc, toast, openShortcutsModal } from '../ui.js?v=2.1.1';
+// 编辑式去套娃设置页：连体分段控件、无嵌套单选行、全模块缓存数据表、四游戏一键增量同步与源站连通表
+import { MODULES } from '../modules/registry.js?v=2.2.0';
+import { setPageCleanup } from '../router.js?v=2.2.0';
+import { invalidateModuleIndex } from '../store.js?v=2.2.0';
+import { esc, toast, openShortcutsModal } from '../ui.js?v=2.2.0';
 import {
   getSettings,
   setSetting,
   getFavorites,
   getGroups,
   replaceUserData,
-} from '../userSettings.js?v=2.1.1';
-import { resetFabPos } from '../dlpanel.js?v=2.1.1';
-import { cacheStats, cacheClear, fetchHealth, probeSources } from '../api.js?v=2.1.1';
-import { icon } from '../icons.js?v=2.1.1';
+} from '../userSettings.js?v=2.2.0';
+import { resetFabPos } from '../dlpanel.js?v=2.2.0';
+import {
+  cacheStats,
+  cacheClear,
+  fetchHealth,
+  probeSources,
+  fetchSyncStatus,
+  triggerSync,
+} from '../api.js?v=2.2.0';
+import { icon } from '../icons.js?v=2.2.0';
 
 const MODE_OPTIONS = [
   { v: 'light', label: '浅色画廊' },
@@ -104,6 +113,23 @@ export function renderSettings(app) {
           <button class="btn small" id="cache-clear-all" disabled>${icon('trash', 14)}<span>清空全部缓存</span></button>
         </div>
         <div id="cache-stats-box" style="width:100%"></div>
+      </div>
+    </section>
+
+    <section class="setting-row">
+      <div>
+        <h2>四游戏增量同步</h2>
+        <p>在网页直接手动触发增量抓取，自动立即重试网络失败项（保留 404 未上架冷却），同游戏互斥防重入。</p>
+      </div>
+      <div class="setting-ctrl">
+        <div id="sync-box" style="width:100%"><span class="muted-sm">正在读取同步状态…</span></div>
+        <div id="sync-log-wrap" style="width:100%;display:none">
+          <div class="sync-log-head">
+            <span id="sync-log-title" class="muted-sm">同步日志</span>
+            <button class="btn ghost tiny" id="sync-log-close">收起日志</button>
+          </div>
+          <pre class="sync-log-box" id="sync-log-box"></pre>
+        </div>
       </div>
     </section>
 
@@ -226,6 +252,146 @@ export function renderSettings(app) {
 
   const probeBox = app.querySelector('#probe-box');
   const probeBtn = app.querySelector('#btn-probe');
+
+  // ---- 四游戏手动增量同步控制台 ----
+  const syncBox = app.querySelector('#sync-box');
+  const syncLogWrap = app.querySelector('#sync-log-wrap');
+  const syncLogTitle = app.querySelector('#sync-log-title');
+  const syncLogBox = app.querySelector('#sync-log-box');
+  const syncLogClose = app.querySelector('#sync-log-close');
+  let activeLogMod = null;
+  let syncPollTimer = null;
+  const prevSyncRunning = new Map();
+
+  syncLogClose.onclick = () => {
+    activeLogMod = null;
+    syncLogWrap.style.display = 'none';
+  };
+
+  function fmtSyncTime(iso) {
+    if (!iso) return '从未同步';
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return String(iso).slice(0, 16);
+    const pad = n => String(n).padStart(2, '0');
+    return `${d.getMonth() + 1}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  }
+
+  function renderSyncLog(data) {
+    if (!activeLogMod) return;
+    const info = data?.modules?.[activeLogMod];
+    if (!info) return;
+    syncLogWrap.style.display = 'block';
+    syncLogTitle.textContent = `${info.name} · ${info.running ? '正在同步…' : '最近日志'}`;
+    syncLogBox.textContent = (info.logTail && info.logTail.length)
+      ? info.logTail.join('\n')
+      : '（暂无日志输出）';
+    syncLogBox.scrollTop = syncLogBox.scrollHeight;
+  }
+
+  function renderSyncTable(data) {
+    const rows = MODULES.map(m => {
+      const info = data?.modules?.[m.apiMod] || {};
+      const running = Boolean(info.running);
+      const retryBadge = info.retryPending ? ` · 待重试 ${info.retryPending}` : '';
+      let stateTag = '待同步';
+      let stateCls = '';
+      if (running) {
+        stateTag = '同步中…';
+        stateCls = 'running';
+      } else if (info.state === 'ok' || (!info.state || info.state === 'idle') && info.lastResult === 'ok') {
+        stateTag = '正常';
+        stateCls = 'ok';
+      } else if (info.state === 'partial' || info.lastResult === 'partial') {
+        stateTag = '部分失败';
+        stateCls = 'offline';
+      } else if (info.state === 'error' || info.lastResult === 'error') {
+        stateTag = '失败';
+        stateCls = 'offline';
+      }
+      return `
+      <tr>
+        <td>
+          ${esc(m.shortName)}
+          <span class="muted-sm tnum">${Number(info.cardCount || 0).toLocaleString()} 卡</span>
+        </td>
+        <td class="num">
+          ${esc(fmtSyncTime(info.lastRun))}${esc(retryBadge)}
+          ${stateCls ? ` · <span class="status-cell ${stateCls}">${esc(stateTag)}</span>` : ''}
+        </td>
+        <td class="act">
+          <div class="sync-acts">
+            <button class="btn ghost tiny" data-sync-log="${esc(m.apiMod)}">日志</button>
+            <button class="btn tiny ${running ? '' : 'primary'}" data-sync-run="${esc(m.apiMod)}" ${running ? 'disabled' : ''}>${running ? '运行中…' : '同步'}</button>
+          </div>
+        </td>
+      </tr>`;
+    }).join('');
+    syncBox.innerHTML = `<table class="data-table">${rows}</table>`;
+
+    syncBox.querySelectorAll('[data-sync-log]').forEach(btn => {
+      btn.onclick = () => {
+        activeLogMod = btn.dataset.syncLog;
+        renderSyncLog(data);
+      };
+    });
+    syncBox.querySelectorAll('[data-sync-run]').forEach(btn => {
+      btn.onclick = async () => {
+        const modId = btn.dataset.syncRun;
+        btn.disabled = true;
+        btn.textContent = '启动中…';
+        activeLogMod = modId;
+        try {
+          const res = await triggerSync(modId, true);
+          toast(res.alreadyRunning ? '该模块已在同步中' : '已启动后台增量同步');
+          await refreshSync();
+        } catch (e) {
+          toast(`启动同步失败：${e.message}`, true);
+          btn.disabled = false;
+          btn.textContent = '同步';
+        }
+      };
+    });
+  }
+
+  async function refreshSync() {
+    try {
+      const data = await fetchSyncStatus();
+      for (const m of MODULES) {
+        const info = data.modules?.[m.apiMod];
+        if (!info) continue;
+        const wasRunning = prevSyncRunning.get(m.apiMod) === true;
+        if (wasRunning && !info.running) {
+          invalidateModuleIndex(m.apiMod);
+          if (info.state === 'ok') {
+            toast(`${m.shortName}增量同步完成（当前 ${info.cardCount} 张卡面）`);
+          } else if (info.state === 'partial') {
+            toast(`${m.shortName}同步部分完成，详情可查看日志`, true);
+          } else {
+            toast(`${m.shortName}同步失败：${info.error || '请查看日志'}`, true);
+          }
+        }
+        prevSyncRunning.set(m.apiMod, Boolean(info.running));
+      }
+      renderSyncTable(data);
+      renderSyncLog(data);
+      if (data.anyRunning && !syncPollTimer) {
+        syncPollTimer = setInterval(refreshSync, 2000);
+      } else if (!data.anyRunning && syncPollTimer) {
+        clearInterval(syncPollTimer);
+        syncPollTimer = null;
+      }
+    } catch (e) {
+      syncBox.innerHTML = `<span class="danger-txt">同步状态获取失败：${esc(e.message)}</span>`;
+    }
+  }
+  refreshSync();
+
+  setPageCleanup(() => {
+    if (syncPollTimer) {
+      clearInterval(syncPollTimer);
+      syncPollTimer = null;
+    }
+  });
   async function runProbe(force = false) {
     probeBtn.disabled = true;
     probeBox.innerHTML = '<span class="muted-sm">正在并发探测四大数据源…</span>';

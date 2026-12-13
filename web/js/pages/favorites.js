@@ -1,17 +1,17 @@
 // 跨四游戏统一收藏夹与自定义分组页（#/favorites）
-import { MODULES, getModule } from '../modules/registry.js?v=2.1.1';
-import { ensureModuleIndex, getModuleCard } from '../store.js?v=2.1.1';
+import { MODULES, getModule } from '../modules/registry.js?v=2.2.0';
+import { ensureModuleIndex, getModuleCard } from '../store.js?v=2.2.0';
 import {
   getFavorites,
   getGroups,
   addGroup,
   removeGroup,
   getSettings,
-} from '../userSettings.js?v=2.1.1';
-import { esc, cardCellHtml, toast, confirmCopyrightIfNeeded } from '../ui.js?v=2.1.1';
-import { enqueueBatchJobs, exportZipPack } from '../api.js?v=2.1.1';
-import { refreshJobsFromServer, setOpen as setDlPanelOpen } from '../dlpanel.js?v=2.1.1';
-import { icon } from '../icons.js?v=2.1.1';
+} from '../userSettings.js?v=2.2.0';
+import { esc, cardCellHtml, toast, confirmCopyrightIfNeeded } from '../ui.js?v=2.2.0';
+import { enqueueBatchJobs, exportZipPack } from '../api.js?v=2.2.0';
+import { refreshJobsFromServer, setOpen as setDlPanelOpen } from '../dlpanel.js?v=2.2.0';
+import { icon } from '../icons.js?v=2.2.0';
 
 let activeGroup = 'ALL';
 let activeMod = 'ALL';

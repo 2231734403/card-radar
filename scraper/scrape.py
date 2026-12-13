@@ -31,6 +31,7 @@ from scraper.common.resilience import (  # noqa: E402
     CircuitBreaker,
     RetryQueue,
     load_state,
+    parse_scraper_cli,
     save_state,
     try_offline_fallback,
 )
@@ -199,7 +200,7 @@ def build_index(cards, characters, gcus, costumes):
     return index
 
 
-def scrape_thumbs(index, state, retry_q, limit=None):
+def scrape_thumbs(index, state, retry_q, limit=None, retry_network=False):
     os.makedirs(THUMB_DIR, exist_ok=True)
     trained_missing = set(state.get("trained_missing", []))
     current_ms = now_ms()
@@ -213,12 +214,12 @@ def scrape_thumbs(index, state, retry_q, limit=None):
             continue
         normal_path = os.path.join(THUMB_DIR, f"{cid}_normal.webp")
         if not (os.path.isfile(normal_path) and os.path.getsize(normal_path) > 0):
-            if retry_q.is_due(f"{cid}:normal", current_ms):
+            if retry_q.is_due(f"{cid}:normal", current_ms, ignore_network_backoff=retry_network):
                 jobs.append((cid, "normal", normal_path, f"{STORAGE_MAIN}/thumbnail/chara/{abn}_normal.webp"))
         if card["trainable"] and cid not in trained_missing:
             trained_path = os.path.join(THUMB_DIR, f"{cid}_trained.webp")
             if not (os.path.isfile(trained_path) and os.path.getsize(trained_path) > 0):
-                if retry_q.is_due(f"{cid}:trained", current_ms):
+                if retry_q.is_due(f"{cid}:trained", current_ms, ignore_network_backoff=retry_network):
                     jobs.append((
                         cid,
                         "trained",
@@ -294,7 +295,7 @@ def scrape_thumbs(index, state, retry_q, limit=None):
 
 
 def main():
-    limit = int(sys.argv[1]) if len(sys.argv) > 1 and sys.argv[1].isdigit() else None
+    limit, retry_network = parse_scraper_cli(sys.argv[1:])
     os.makedirs(DB_DIR, exist_ok=True)
     os.makedirs(THUMB_DIR, exist_ok=True)
     os.makedirs(COSTUME_THUMB_DIR, exist_ok=True)
@@ -360,7 +361,9 @@ def main():
     gc.collect()
     logger.info("主数据内存已释放（进程峰值内存 %.0f MB）", peak_rss_mb())
 
-    ok, skipped, failed, missing = scrape_thumbs(index, state, retry_q, limit=limit)
+    ok, skipped, failed, missing = scrape_thumbs(
+        index, state, retry_q, limit=limit, retry_network=retry_network
+    )
     retry_q.save()
 
     state["runs"] = int(state.get("runs") or 0) + 1
@@ -373,7 +376,7 @@ def main():
         "trained_missing": missing,
         "retry_pending": retry_q.count(),
     }
-    save_state(state)
+    save_state(STATE_PATH, state)
 
     logger.info(
         "=== 抓取结束：新下载 %d，跳过 %d，失败 %d，特训缺图 %d，耗时 %.1fs ===",

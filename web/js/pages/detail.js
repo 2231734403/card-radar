@@ -1,8 +1,8 @@
 // 四游戏统一卡面详情页引擎（画廊展台布局 + 去框化资料清单 + 原图与超分对比滑块）
-import { getModule } from '../modules/registry.js?v=2.1.1';
-import { fetchCardDetail, downloadOriginal, superresImage } from '../api.js?v=2.1.1';
-import { ensureModuleIndex, getModuleCard, getModuleCards } from '../store.js?v=2.1.1';
-import { render, setPageCleanup } from '../router.js?v=2.1.1';
+import { getModule } from '../modules/registry.js?v=2.2.0';
+import { fetchCardDetail, downloadOriginal, superresImage } from '../api.js?v=2.2.0';
+import { ensureModuleIndex, getModuleCard, getModuleCards } from '../store.js?v=2.2.0';
+import { render, setPageCleanup } from '../router.js?v=2.2.0';
 import {
   esc,
   attrDot,
@@ -12,8 +12,8 @@ import {
   openCompareModal,
   confirmCopyrightIfNeeded,
   toast,
-} from '../ui.js?v=2.1.1';
-import { registerJob } from '../dlpanel.js?v=2.1.1';
+} from '../ui.js?v=2.2.0';
+import { registerJob } from '../dlpanel.js?v=2.2.0';
 import {
   getSettings,
   isFavorite,
@@ -21,8 +21,8 @@ import {
   toggleFavorite,
   setFavoriteGroup,
   getGroups,
-} from '../userSettings.js?v=2.1.1';
-import { icon } from '../icons.js?v=2.1.1';
+} from '../userSettings.js?v=2.2.0';
+import { icon } from '../icons.js?v=2.2.0';
 
 const PJSK_SOURCE_NAMES = { card: '卡牌服装', shop: '商店购买', other: '其他' };
 const PJSK_PART_NAMES = { body: '服装', hair: '发型', head: '头饰' };

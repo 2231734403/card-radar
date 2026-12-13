@@ -1,7 +1,7 @@
 // 关于与策略页（编辑式阅读文档布局，正文行宽 <= 65ch）
-import { MODULES } from '../modules/registry.js?v=2.1.1';
-import { fetchHealth } from '../api.js?v=2.1.1';
-import { esc } from '../ui.js?v=2.1.1';
+import { MODULES } from '../modules/registry.js?v=2.2.0';
+import { fetchHealth } from '../api.js?v=2.2.0';
+import { esc } from '../ui.js?v=2.2.0';
 
 export async function renderAbout(app) {
   app.innerHTML = '<div class="loading-block">正在加载…</div>';

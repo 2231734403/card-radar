@@ -1,12 +1,12 @@
 // 四游戏统一图鉴页：整合式吸顶筛选栏 + 两级联动筛选 + 收藏/近30天过滤 + 批量下载/超分/ZIP打包导出
-import { getModule, cardUniqueKey } from '../modules/registry.js?v=2.1.1';
+import { getModule, cardUniqueKey } from '../modules/registry.js?v=2.2.0';
 import {
   ensureModuleIndex,
   getModuleCards,
   getModuleCharacters,
   filterCards,
-} from '../store.js?v=2.1.1';
-import { setPageCleanup } from '../router.js?v=2.1.1';
+} from '../store.js?v=2.2.0';
+import { setPageCleanup } from '../router.js?v=2.2.0';
 import {
   esc,
   cardCellHtml,
@@ -14,11 +14,11 @@ import {
   skeletonGridHtml,
   toast,
   confirmCopyrightIfNeeded,
-} from '../ui.js?v=2.1.1';
-import { getFavorites, getSettings } from '../userSettings.js?v=2.1.1';
-import { enqueueBatchJobs, exportZipPack } from '../api.js?v=2.1.1';
-import { refreshJobsFromServer, setOpen as setDlPanelOpen } from '../dlpanel.js?v=2.1.1';
-import { icon } from '../icons.js?v=2.1.1';
+} from '../ui.js?v=2.2.0';
+import { getFavorites, getSettings } from '../userSettings.js?v=2.2.0';
+import { enqueueBatchJobs, exportZipPack } from '../api.js?v=2.2.0';
+import { refreshJobsFromServer, setOpen as setDlPanelOpen } from '../dlpanel.js?v=2.2.0';
+import { icon } from '../icons.js?v=2.2.0';
 
 const PAGE = 60;
 const filters = {
@@ -30,11 +30,13 @@ const filters = {
   kind: '',
   favOnly: false,
   recentDays: 0,
+  showNoThumb: false,
   sort: 'id_desc',
 };
 let view = 'grid';
 let shown = PAGE;
 let lastMod = null;
+let savedScrollY = 0;
 let filtersOpen = false;
 let batchMode = false;
 const selectedMap = new Map();
@@ -55,14 +57,19 @@ function countActiveFilters() {
 export async function renderCards(app, modKey = 'pjsk') {
   const mod = getModule(modKey);
 
-  // 严守 T14：跨模块切换必须清空筛选与批量选中状态
-  if (lastMod !== mod.apiMod) {
+  // 严守 T14：跨模块切换必须清空筛选、批量选中与滚动记忆
+  const isSameModReturn = lastMod === mod.apiMod;
+  let shouldRestoreScroll = isSameModReturn;
+  if (!isSameModReturn) {
     Object.assign(filters, {
       q: '', unit: '', characterId: '', attr: '', rarity: '', kind: '',
-      favOnly: false, recentDays: 0, sort: 'id_desc',
+      favOnly: false, recentDays: 0, showNoThumb: false,
+      sort: mod.latestSort || 'id_desc',
     });
     selectedMap.clear();
     batchMode = false;
+    shown = PAGE;
+    savedScrollY = 0;
     lastMod = mod.apiMod;
   }
 
@@ -71,6 +78,9 @@ export async function renderCards(app, modKey = 'pjsk') {
     sessionStorage.removeItem('cardRadar.openRecent');
     filters.recentDays = 30;
     filters.sort = 'release_desc';
+    shown = PAGE;
+    savedScrollY = 0;
+    shouldRestoreScroll = false;
   }
 
   // 来自首页「按组合/乐团快捷直达」入口
@@ -83,6 +93,9 @@ export async function renderCards(app, modKey = 'pjsk') {
         filters.unit = parsed.unit;
         filters.characterId = '';
         filtersOpen = true;
+        shown = PAGE;
+        savedScrollY = 0;
+        shouldRestoreScroll = false;
       }
     } catch {
       sessionStorage.removeItem('cardRadar.openUnit');
@@ -124,6 +137,7 @@ export async function renderCards(app, modKey = 'pjsk') {
 
   const hasAttrRow = Object.keys(mod.attrNames).length > 0;
   const hasKindRow = (mod.kindChips || []).length > 0;
+  const noThumbCount = allCards.filter(c => c.hasThumb === false).length;
 
   app.innerHTML = `
   <section class="masthead">
@@ -140,9 +154,9 @@ export async function renderCards(app, modKey = 'pjsk') {
         <input id="f-q" type="search" placeholder="搜索卡名、角色、乐队或编号（按 / 聚焦）" value="${esc(filters.q)}">
       </label>
       <div class="seg" id="sort-seg" role="group" aria-label="排序方式">
-        <button data-v="id_desc" class="${filters.sort === 'id_desc' ? 'on' : ''}" title="编号从新到旧">最新</button>
-        <button data-v="id_asc" class="${filters.sort === 'id_asc' ? 'on' : ''}" title="编号从旧到新">最早</button>
-        <button data-v="release_desc" class="${filters.sort === 'release_desc' ? 'on' : ''}" title="按发布时间倒序">发布时间</button>
+        <button data-v="release_desc" class="${filters.sort === 'release_desc' ? 'on' : ''}" title="按首发上线时间倒序">发布时间</button>
+        <button data-v="id_desc" class="${filters.sort === 'id_desc' ? 'on' : ''}" title="按主系列编号从新到旧">编号最新</button>
+        <button data-v="id_asc" class="${filters.sort === 'id_asc' ? 'on' : ''}" title="按主系列编号从旧到新">编号最早</button>
       </div>
       <div class="seg" role="group" aria-label="视图模式">
         <button id="v-grid" class="${view === 'grid' ? 'on' : ''}" title="网格视图" aria-label="网格视图">${icon('grid', 15)}</button>
@@ -187,6 +201,7 @@ export async function renderCards(app, modKey = 'pjsk') {
           <div class="dd-panel" id="char-dd-panel" style="display:none"></div>
         </div>
         <span class="muted-sm" id="dd-tip">${filters.unit ? '' : `先选上方${esc(mod.unitLabel)}可缩小角色范围`}</span>
+        ${noThumbCount > 0 ? `<button class="chip ${filters.showNoThumb ? 'on r-chip' : ''}" id="f-show-nothumb" title="默认隐藏源站无图的占位条目，搜索编号时始终可查">显示无图占位 (${noThumbCount})</button>` : ''}
         <button class="chip reset-chip" id="f-reset">${icon('refresh', 13)}<span>重置筛选</span></button>
       </div>
     </div>
@@ -260,6 +275,9 @@ export async function renderCards(app, modKey = 'pjsk') {
     return filterCards(filters, allCards, {
       favSet,
       keyFn: c => cardUniqueKey(mod.apiMod, c),
+      hideNoThumb: !filters.showNoThumb,
+      kindFn: mod.cardGroup || null,
+      isMainSeries: mod.isMainSeries || null,
     });
   }
 
@@ -297,18 +315,29 @@ export async function renderCards(app, modKey = 'pjsk') {
     });
   }
 
+  function appendMoreCards() {
+    if (shown >= currentList.length) return;
+    const from = shown;
+    shown = Math.min(currentList.length, shown + PAGE);
+    grid.insertAdjacentHTML('beforeend', renderCardChunk(currentList.slice(from, shown)));
+    bindBatchClicks(grid);
+    updateMore();
+  }
+
+  let io = null;
+  if (typeof IntersectionObserver !== 'undefined') {
+    io = new IntersectionObserver(entries => {
+      if (entries.some(e => e.isIntersecting)) appendMoreCards();
+    }, { rootMargin: '420px 0px' });
+    io.observe(more);
+  }
+
   function updateMore() {
     if (shown >= currentList.length) {
       more.textContent = currentList.length ? `已显示全部 ${currentList.length.toLocaleString()} 张卡面` : '没有匹配的卡面';
     } else {
       more.innerHTML = `已显示 ${shown} / ${currentList.length.toLocaleString()} · <button class="inline-link" id="load-more">加载更多（+${PAGE}）</button>`;
-      more.querySelector('#load-more').onclick = () => {
-        const from = shown;
-        shown += PAGE;
-        grid.insertAdjacentHTML('beforeend', renderCardChunk(currentList.slice(from, shown)));
-        bindBatchClicks(grid);
-        updateMore();
-      };
+      more.querySelector('#load-more').onclick = appendMoreCards;
     }
   }
 
@@ -323,16 +352,28 @@ export async function renderCards(app, modKey = 'pjsk') {
     const qRec = app.querySelector('#q-recent');
     qRec.classList.toggle('on', Boolean(filters.recentDays));
     qRec.classList.toggle('r-chip', Boolean(filters.recentDays));
+    const qNt = app.querySelector('#f-show-nothumb');
+    if (qNt) {
+      qNt.classList.toggle('on', filters.showNoThumb);
+      qNt.classList.toggle('r-chip', filters.showNoThumb);
+    }
     updateToggleLabel();
   }
 
-  function refresh() {
+  function refresh(keepShown = false) {
     currentList = getFiltered();
-    shown = PAGE;
+    if (!keepShown) {
+      shown = PAGE;
+    } else {
+      shown = Math.min(Math.max(shown, PAGE), Math.max(PAGE, currentList.length));
+    }
     grid.classList.toggle('list-view', view === 'list');
     grid.innerHTML = renderCardChunk(currentList.slice(0, shown));
     bindBatchClicks(grid);
-    metaBar.textContent = `匹配 ${currentList.length.toLocaleString()} / 共 ${allCards.length.toLocaleString()} 张卡面${batchMode ? ' · 点击卡面即可多选' : ''}`;
+    const hiddenNote = noThumbCount > 0 && !filters.showNoThumb && !(filters.q || '').trim()
+      ? `（已隐藏 ${noThumbCount} 张无图占位）`
+      : '';
+    metaBar.textContent = `匹配 ${currentList.length.toLocaleString()} / 共 ${allCards.length.toLocaleString()} 张卡面${hiddenNote}${batchMode ? ' · 点击卡面即可多选' : ''}`;
     updateMore();
     updateToggleLabel();
     updateBatchBar();
@@ -405,7 +446,11 @@ export async function renderCards(app, modKey = 'pjsk') {
 
   const onDocClick = () => { ddPanel.style.display = 'none'; };
   document.addEventListener('click', onDocClick);
-  setPageCleanup(() => document.removeEventListener('click', onDocClick));
+  setPageCleanup(() => {
+    savedScrollY = window.scrollY || 0;
+    document.removeEventListener('click', onDocClick);
+    if (io) io.disconnect();
+  });
 
   app.querySelector('#char-dd-btn').onclick = e => {
     e.stopPropagation();
@@ -413,9 +458,19 @@ export async function renderCards(app, modKey = 'pjsk') {
   };
   ddPanel.addEventListener('click', e => e.stopPropagation());
 
+  const noThumbBtn = app.querySelector('#f-show-nothumb');
+  if (noThumbBtn) {
+    noThumbBtn.onclick = () => {
+      filters.showNoThumb = !filters.showNoThumb;
+      syncChipActive();
+      refresh();
+    };
+  }
+
   app.querySelector('#f-reset').onclick = () => {
     Object.assign(filters, {
-      q: '', unit: '', characterId: '', attr: '', rarity: '', kind: '', favOnly: false, recentDays: 0,
+      q: '', unit: '', characterId: '', attr: '', rarity: '', kind: '',
+      favOnly: false, recentDays: 0, showNoThumb: false,
     });
     app.querySelector('#f-q').value = '';
     app.querySelector('#char-dd-label').textContent = '全部角色';
@@ -509,5 +564,9 @@ export async function renderCards(app, modKey = 'pjsk') {
 
   renderCharDropdown();
   syncChipActive();
-  refresh();
+  refresh(shouldRestoreScroll);
+  if (shouldRestoreScroll && savedScrollY > 0) {
+    const targetY = savedScrollY;
+    requestAnimationFrame(() => window.scrollTo({ top: targetY, behavior: 'instant' }));
+  }
 }

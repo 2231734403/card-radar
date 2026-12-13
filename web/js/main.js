@@ -1,19 +1,19 @@
 // Card Radar v2.1 前端主入口
 // 职责：定制小鲸鱼徽标 + 去框化侧栏导航 + 主题/深色模式正交切换 + 响应式抽屉 + 全局快捷键 + PWA SW
-import { MODULES, getModule } from './modules/registry.js?v=2.1.1';
-import { register, start } from './router.js?v=2.1.1';
-import { renderHome } from './pages/home.js?v=2.1.1';
-import { renderCards } from './pages/cards.js?v=2.1.1';
-import { renderDetail } from './pages/detail.js?v=2.1.1';
-import { renderFavorites } from './pages/favorites.js?v=2.1.1';
-import { renderSettings } from './pages/settings.js?v=2.1.1';
-import { renderAbout } from './pages/about.js?v=2.1.1';
-import { fetchHealth } from './api.js?v=2.1.1';
-import { initDlPanel } from './dlpanel.js?v=2.1.1';
-import { applyTheme, applyColorMode, currentEffectiveMode } from './theme.js?v=2.1.1';
-import { getSettings, setSetting, getFavorites, hydrateUserData } from './userSettings.js?v=2.1.1';
-import { closeTopModal, openShortcutsModal, toast } from './ui.js?v=2.1.1';
-import { whaleLogoSvg, icon } from './icons.js?v=2.1.1';
+import { MODULES, getModule } from './modules/registry.js?v=2.2.0';
+import { register, start } from './router.js?v=2.2.0';
+import { renderHome } from './pages/home.js?v=2.2.0';
+import { renderCards } from './pages/cards.js?v=2.2.0';
+import { renderDetail } from './pages/detail.js?v=2.2.0';
+import { renderFavorites } from './pages/favorites.js?v=2.2.0';
+import { renderSettings } from './pages/settings.js?v=2.2.0';
+import { renderAbout } from './pages/about.js?v=2.2.0';
+import { fetchHealth } from './api.js?v=2.2.0';
+import { initDlPanel } from './dlpanel.js?v=2.2.0';
+import { applyTheme, applyColorMode, currentEffectiveMode } from './theme.js?v=2.2.0';
+import { getSettings, setSetting, getFavorites, hydrateUserData } from './userSettings.js?v=2.2.0';
+import { closeTopModal, openShortcutsModal, toast } from './ui.js?v=2.2.0';
+import { whaleLogoSvg, icon } from './icons.js?v=2.2.0';
 
 // 1. 注册全部模块路由（首页 / 图鉴 / 详情）
 register(/^\/card\/(\d+)$/, 'pjsk/cards', (app, id) => renderDetail(app, 'pjsk', id));

@@ -56,12 +56,16 @@ class RetryQueue:
         items = raw.get("items") if isinstance(raw, dict) else {}
         self.items = dict(items) if isinstance(items, dict) else {}
 
-    def is_due(self, key, current_ms=None):
-        """该资源是否到了可以重试的时间（不在队列中则返回 True）。"""
+    def is_due(self, key, current_ms=None, ignore_network_backoff=False):
+        """该资源是否到了可以重试的时间（不在队列中则返回 True）。
+        ignore_network_backoff=True 时，对网络异常项（kind='network'）立即放行重试，
+        但仍尊重 404/未上架（kind='missing'）的指数退避冷却。"""
         ts = current_ms if current_ms is not None else now_ms()
         with self._lock:
             entry = self.items.get(str(key))
             if not entry:
+                return True
+            if ignore_network_backoff and entry.get("kind") == "network":
                 return True
             return ts >= int(entry.get("nextRetryAt") or 0)
 
@@ -98,6 +102,19 @@ class RetryQueue:
                 "items": self.items,
             }
         atomic_write_json(self.path, payload, indent=1)
+
+
+def parse_scraper_cli(argv):
+    """解析爬虫通用命令行参数：支持位置数字 limit 与 --retry-network 开关。"""
+    limit = None
+    retry_network = False
+    for arg in argv or ():
+        s = str(arg).strip()
+        if s == "--retry-network":
+            retry_network = True
+        elif s.isdigit() and limit is None:
+            limit = int(s)
+    return limit, retry_network
 
 
 def load_state(path, defaults=None):

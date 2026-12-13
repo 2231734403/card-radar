@@ -769,7 +769,12 @@ html[data-mode='dark'] .fan-card { border-color: rgba(255, 255, 255, .14); }
   overflow: hidden;
   display: flex; flex-direction: column;
   cursor: pointer;
+  content-visibility: auto;
+  contain-intrinsic-size: 150px 236px;
   transition: transform 200ms var(--ease), box-shadow 200ms var(--ease), border-color 200ms var(--ease);
+}
+.card-grid.list-view .card-cell {
+  contain-intrinsic-size: auto 76px;
 }
 .card-cell:hover { transform: translateY(-3px); box-shadow: var(--shadow-md); border-color: var(--primary); }
 .card-cell.selected { border-color: var(--primary); box-shadow: 0 0 0 3px var(--primary-soft-strong); }
@@ -1079,6 +1084,19 @@ html[data-mode='dark'] .fan-card { border-color: rgba(255, 255, 255, .14); }
 .data-table td { padding: 10px 6px; vertical-align: middle; }
 .data-table td.num { text-align: right; color: var(--text-muted); font-variant-numeric: tabular-nums; }
 .data-table td.act { text-align: right; white-space: nowrap; width: 88px; }
+.sync-acts { display: inline-flex; justify-content: flex-end; align-items: center; gap: 6px; }
+.status-cell.running { color: var(--primary); font-weight: 700; }
+.sync-log-head {
+  display: flex; align-items: center; justify-content: space-between;
+  gap: 8px; margin-top: 8px; margin-bottom: 6px;
+}
+.sync-log-box {
+  margin: 0; padding: 11px 13px; border-radius: 11px;
+  background: var(--surface-subtle); border: 1px solid var(--hairline);
+  color: var(--text-muted); font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+  font-size: 12px; line-height: 1.55; max-height: 220px; overflow: auto;
+  white-space: pre-wrap; word-break: break-all;
+}
 .cache-summary-row {
   display: flex; align-items: center; justify-content: space-between;
   gap: 12px; flex-wrap: wrap; width: 100%; max-width: 620px;

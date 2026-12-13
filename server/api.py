@@ -10,10 +10,11 @@ from http.server import BaseHTTPRequestHandler
 
 from server.config import DATA_DIR, SERVER_VERSION, WEB_DIR
 from server.http_utils import (
+    check_local_request_security,
     query_first,
     read_json_body,
     safe_join,
-    send_attachment_bytes,
+    send_attachment_file,
     send_file,
     send_json,
     split_path_query,
@@ -22,6 +23,7 @@ from server.jobs import JobManager
 from server.modules import ModuleRegistry
 from server.net import probe_url
 from server.router import Router
+from server.sync_runner import SyncRunner
 from server.upscaler import ai_engine_available
 from server.user_data import UserDataStore
 
@@ -44,6 +46,7 @@ class AppContext:
         self.user_data = UserDataStore(
             path=os.path.join(self.data_dir, "user_profile.json"),
         )
+        self.sync = SyncRunner(self.registry, self.data_dir)
         self._probe_cache = {"at": 0, "data": None}
 
     def probe_sources(self, force=False):
@@ -144,7 +147,24 @@ def build_router(ctx):
         if not mod:
             send_json(h, 404, {"error": "未知游戏模块"})
             return
-        send_file(h, mod.index_path, ctype="application/json; charset=utf-8", cache_control="no-cache")
+        etag, body = mod.index_http_payload()
+        if body is None:
+            send_json(h, 404, {"error": "索引文件不存在"})
+            return
+        if etag and h.headers.get("If-None-Match") == etag:
+            h.send_response(304)
+            h.send_header("ETag", etag)
+            h.send_header("Cache-Control", "no-cache")
+            h.end_headers()
+            return
+        h.send_response(200)
+        h.send_header("Content-Type", "application/json; charset=utf-8")
+        h.send_header("Content-Length", str(len(body)))
+        h.send_header("Cache-Control", "no-cache")
+        if etag:
+            h.send_header("ETag", etag)
+        h.end_headers()
+        h.wfile.write(body)
 
     @r.get(r"^/api/v2/modules/([a-z]+)/status$", name="v2_mod_status")
     def v2_mod_status(h, m, qs):
@@ -306,12 +326,12 @@ def build_router(ctx):
         removed = ctx.jobs.clear_finished()
         send_json(h, 200, {"ok": True, "removed": removed})
 
-    # ---- ZIP 收藏包导出 ----
+    # ---- ZIP 收藏包流式导出（临时文件分块发送，防大内存峰值） ----
     @r.post(r"^/api/v2/export/zip$", name="v2_export_zip")
     def v2_export_zip(h, m, qs):
         body = read_json_body(h)
         try:
-            data, added, skipped = ctx.jobs.build_zip_archive(
+            tmp_path, added, _skipped = ctx.jobs.build_zip_archive_to_file(
                 items=body.get("items") or [],
                 group_by=body.get("groupBy") or "unit",
                 fetch_missing=bool(body.get("fetchMissing", True)),
@@ -325,7 +345,13 @@ def build_router(ctx):
         stamp = time.strftime("%Y%m%d_%H%M%S")
         fname = f"卡牌雷达收藏包_{stamp}_{added}张.zip"
         ascii_name = f"card_radar_pack_{stamp}_{added}.zip"
-        send_attachment_bytes(h, data, fname, ascii_name, ctype="application/zip")
+        try:
+            send_attachment_file(h, tmp_path, fname, ascii_name, ctype="application/zip")
+        finally:
+            try:
+                os.remove(tmp_path)
+            except OSError:
+                pass
 
     # ---- 缓存管理（覆盖全部四模块！）----
     @r.get(r"^/api/v2/cache$", name="v2_cache_stats")
@@ -358,6 +384,30 @@ def build_router(ctx):
     def v2_sources_probe(h, m, qs):
         force = query_first(qs, "force") in ("1", "true")
         send_json(h, 200, ctx.probe_sources(force=force))
+
+    # ---- 手动增量同步（Web 端一键触发爬虫，单模块互斥） ----
+    @r.get(r"^/api/v2/sync/status$", name="v2_sync_status")
+    def v2_sync_status(h, m, qs):
+        mod = query_first(qs, "mod") or None
+        try:
+            send_json(h, 200, ctx.sync.status(mod))
+        except KeyError as exc:
+            send_json(h, 404, {"error": str(exc)})
+
+    @r.post(r"^/api/v2/sync/run$", name="v2_sync_run")
+    def v2_sync_run(h, m, qs):
+        body = read_json_body(h)
+        mod = body.get("mod") or query_first(qs, "mod")
+        if not mod:
+            send_json(h, 400, {"error": "缺少 mod 参数"})
+            return
+        retry_network = bool(body.get("retryNetwork", True))
+        try:
+            send_json(h, 200, ctx.sync.start(mod, retry_network=retry_network))
+        except KeyError as exc:
+            send_json(h, 404, {"error": str(exc)})
+        except FileNotFoundError as exc:
+            send_json(h, 500, {"error": str(exc)})
 
     # ================================================================
     # V1 向后兼容路由（确保旧脚本、旧书签、外部检查零破坏）
@@ -563,6 +613,11 @@ def make_handler(ctx, router):
             pass
 
         def _dispatch(self, method):
+            allowed, reason = check_local_request_security(self, method)
+            if not allowed:
+                log.warning("拦截不安全请求 %s %s：%s", method, self.path, reason)
+                send_json(self, 403, {"error": reason})
+                return
             path, qs = split_path_query(self.path)
             try:
                 entry, match = router.resolve(method, path)

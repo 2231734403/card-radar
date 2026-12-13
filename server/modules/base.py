@@ -9,7 +9,10 @@
   - 缓存统计与分模块清理
 全部收敛到一个单一真源基类，从结构上终结 T12 / T20 / T22。
 """
+import hashlib
+import json
 import os
+import threading
 from dataclasses import dataclass
 
 from server.config import JSON_CACHE, sanitize_name
@@ -43,6 +46,8 @@ class GameModule:
         self.original_dir = self._resolve_original_dir(data_dir)
         self.state_path = self._resolve_state_path(data_dir)
         self.retry_path = os.path.join(self.db_dir, "retry.json")
+        self._index_http_lock = threading.Lock()
+        self._index_http_cache = None  # (sig, etag, body_bytes)
 
     def _resolve_db_dir(self, data_dir):
         raise NotImplementedError
@@ -111,6 +116,51 @@ class GameModule:
 
     def load_index_optional(self):
         return JSON_CACHE.read_optional(self.index_path, {"updatedAt": 0, "cards": []})
+
+    def _card_thumb_candidates(self, card):
+        cid = int(card.get("id") or 0)
+        if self.composite_key:
+            k = self.normalize_kind(card.get("cardKind"))
+            return (self.thumb_filename(cid, k),)
+        return tuple(self.thumb_filename(cid, k) for k in self.allowed_kinds())
+
+    def index_http_payload(self):
+        """返回带 hasThumb 标注的索引 JSON 字节与 ETag（基于索引与缩略图目录签名缓存）。
+        前端无需发 404 请求即可提前感知无图占位卡；缩略图或索引变动时自动失效。"""
+        if not os.path.isfile(self.index_path):
+            return None, None
+        ist = os.stat(self.index_path)
+        thumb_names = set()
+        t_mtime = 0
+        if os.path.isdir(self.thumb_dir):
+            try:
+                tst = os.stat(self.thumb_dir)
+                t_mtime = tst.st_mtime_ns
+                for fn in os.listdir(self.thumb_dir):
+                    if fn.endswith(".webp"):
+                        thumb_names.add(fn)
+            except OSError:
+                pass
+        sig = (ist.st_mtime_ns, ist.st_size, t_mtime, len(thumb_names))
+        with self._index_http_lock:
+            if self._index_http_cache and self._index_http_cache[0] == sig:
+                return self._index_http_cache[1], self._index_http_cache[2]
+
+        raw = self.load_index()
+        cards = raw.get("cards") if isinstance(raw, dict) else []
+        annotated = []
+        for c in cards or []:
+            item = dict(c)
+            item["hasThumb"] = any(fn in thumb_names for fn in self._card_thumb_candidates(c))
+            annotated.append(item)
+        out = dict(raw) if isinstance(raw, dict) else {"cards": annotated}
+        out["cards"] = annotated
+        body = json.dumps(out, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        etag_raw = f"{sig[0]}:{sig[1]}:{sig[2]}:{sig[3]}:{len(body)}".encode("ascii")
+        etag = '"' + hashlib.sha1(etag_raw).hexdigest()[:16] + '"'
+        with self._index_http_lock:
+            self._index_http_cache = (sig, etag, body)
+        return etag, body
 
     def find_card(self, card_id, kind=None):
         cards = self.load_index_optional().get("cards", [])

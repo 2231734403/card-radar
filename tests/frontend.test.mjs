@@ -8,7 +8,7 @@ import { readFileSync, readdirSync, existsSync } from 'node:fs';
 import { join, dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { filterCards } from '../web/js/store.js';
+import { filterCards, sortLatestCards } from '../web/js/store.js';
 import { MODULES, getModule, cardUniqueKey } from '../web/js/modules/registry.js';
 
 const __dir = dirname(fileURLToPath(import.meta.url));
@@ -94,4 +94,56 @@ test('registry: 四游戏完整注册且 Our Notes 复合键隔离（回归 T12�
   assert.equal(kCard, 'onotes:card:1');
   assert.equal(kSup, 'onotes:support:1');
   assert.notEqual(kCard, kSup);
+});
+
+test('邦多利显示逻辑：首发时间倒序、国服独占自然融入、主系列优先与无图隐藏', () => {
+  const mod = getModule('bandori');
+  const now = Date.UTC(2026, 11, 13);
+  const cards = [
+    { id: 90050, prefix: '', cardType: 'special', releaseJp: 0, releaseCn: 0, releaseAt: 0, hasThumb: true },
+    { id: 10027, prefix: '小豆泥前辈', cardType: 'limited', releaseJp: 0, releaseCn: Date.UTC(2025, 0, 29), releaseAt: Date.UTC(2025, 0, 29), hasThumb: true },
+    { id: 5016, prefix: '', cardType: 'campaign', releaseJp: 0, releaseCn: 0, releaseAt: 0, hasThumb: false },
+    { id: 2575, prefix: 'ふたりの怪盗', cardType: 'special', releaseJp: Date.UTC(2026, 11, 10), releaseCn: 0, releaseAt: Date.UTC(2026, 11, 10), hasThumb: true },
+    { id: 2000, prefix: '日服老卡国服新开', cardType: 'permanent', releaseJp: Date.UTC(2024, 5, 1), releaseCn: Date.UTC(2026, 11, 12), releaseAt: Date.UTC(2026, 11, 12), hasThumb: true },
+    { id: 2576, prefix: '2270占位卡', cardType: 'permanent', releaseJp: Date.UTC(2270, 0, 1), releaseCn: 0, releaseAt: Date.UTC(2270, 0, 1), hasThumb: true },
+  ];
+
+  // 1. 默认发布时间倒序 + 隐藏无图：#2575(2026-12) -> #10027(2025-01 国服独占) -> #2000(2024-06 日服首发，不被国服新开顶上去) -> #2576(2270占位沉底) -> #90050(无时间沉底)；#5016 无图被隐藏
+  const def = filterCards(
+    { sort: 'release_desc' },
+    cards,
+    { nowMs: now, hideNoThumb: true, kindFn: mod.cardGroup, isMainSeries: mod.isMainSeries },
+  );
+  assert.deepEqual(def.map(c => c.id), [2575, 10027, 2000, 2576, 90050]);
+
+  // 2. 搜索编号 #5016 时自动放行无图占位卡
+  const bySearch = filterCards(
+    { q: '5016', sort: 'release_desc' },
+    cards,
+    { nowMs: now, hideNoThumb: true, kindFn: mod.cardGroup, isMainSeries: mod.isMainSeries },
+  );
+  assert.deepEqual(bySearch.map(c => c.id), [5016]);
+
+  // 3. 编号倒序时主系列 (<3000) 排在特殊/独占号段之前
+  const byId = filterCards(
+    { sort: 'id_desc' },
+    cards,
+    { nowMs: now, hideNoThumb: true, kindFn: mod.cardGroup, isMainSeries: mod.isMainSeries },
+  );
+  assert.deepEqual(byId.map(c => c.id), [2576, 2575, 2000, 90050, 10027]);
+
+  // 4. 卡面来源三分组精准筛选
+  assert.deepEqual(
+    filterCards({ kind: 'cn_exclusive' }, cards, { kindFn: mod.cardGroup }).map(c => c.id),
+    [10027],
+  );
+  assert.deepEqual(
+    filterCards({ kind: 'main' }, cards, { kindFn: mod.cardGroup, hideNoThumb: true }).map(c => c.id),
+    [2576, 2575, 2000],
+  );
+
+  // 5. 首页最新收录同样排除无图并按首发时间排第一
+  const latest = sortLatestCards(cards, mod, now);
+  assert.equal(latest[0].id, 2575);
+  assert.ok(!latest.some(c => c.id === 5016));
 });
